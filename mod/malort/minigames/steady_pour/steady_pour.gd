@@ -1,17 +1,21 @@
 extends "res://malort/minigames/shared/bar_minigame.gd"
-## STEADY POUR: hold to pour, let go to stop. One pour per round. Closest to the line wins;
-## over the brim is a spill. The tap speeds up the longer you hold, and keeps dripping for a
-## moment after you let go (the drip is the same for everyone in a round, but unannounced).
+## STEADY POUR: hold to pour, let go to stop. One pour per round. Each round names a fill (say 72%)
+## and there's no line on the glass: closest to it wins; over the brim is a spill. The tap speeds up
+## the longer you hold, and keeps dripping for a moment after you let go (the drip is the same for
+## everyone in a round, but unannounced). A head of foam rides on the beer while it pours and settles
+## after; only the beer counts.
 
 const SPACING := 0.8
 const COUNTER_Y := 1.0
-const GLASS_H := 0.42
-const GLASS_R := 0.085
+const GLASS_H := Props.PINT_H
 const TAP_Y := COUNTER_Y + GLASS_H + 0.3  # top of the tap column
 const PERFECT := 0.015  # within 1.5% of the glass
 const SPILL_AT := 1.0
 const AUTO_STOP := 1.15  # holding past this ends the pour anyway
 const DRIP_SECONDS := 0.8
+const FOAM_BUILD := 0.15  # the head is fully up once the glass is this full
+const FOAM_REST := 0.012  # metres of head left once it settles
+const FOAM_SETTLE_S := 1.6
 
 const SND_POUR := AUDIO + "pour_loop.ogg"
 const SND_DRIP := AUDIO + "drip.ogg"
@@ -20,11 +24,12 @@ const SND_TAP_ON := "res://minigames/burn_recycle/audio/pull lever1.ogg"
 const SND_TAP_OFF := "res://minigames/burn_recycle/audio/pull lever2.ogg"
 
 var _held: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
-var _level: Dictionary = {}  # id -> fill level on screen (1.0 = brim)
-var _liquid: Dictionary = {}  # id -> Node3D pivot scaled to the level
+var _level: Dictionary = {}  # id -> beer on screen (0 = empty, 1.0 = brim), not counting foam
+var _foam: Dictionary = {}  # id -> metres of head on the beer
+var _liquid: Dictionary = {}  # id -> Node3D at the glass's base: Beer, Foam, Bubbles
+var _shown: Dictionary = {}  # id -> [surface, foam] the meshes were last built for
 var _stream: Dictionary = {}  # id -> MeshInstance3D, visible while pouring
 var _puddle: Dictionary = {}
-var _ring: Dictionary = {}
 var _handle: Dictionary = {}
 var _grip: Dictionary = {}  # id -> the top of the tap handle, where the bartender's hand goes
 var _pouring: Dictionary = {}  # id -> the tap is open (on screen)
@@ -39,21 +44,32 @@ func _ready() -> void:
 
 
 func build_scene() -> void:
-	var wood := material(Color(0.32, 0.18, 0.09))
-	var dark_wood := material(Color(0.2, 0.11, 0.05))
 	var width := maxf(player_ids.size(), 2) * SPACING + 0.8
-	box(self, Vector3(width, COUNTER_Y - 0.06, 0.7), Vector3(0, (COUNTER_Y - 0.06) / 2.0, 0), wood)
-	box(self, Vector3(width + 0.1, 0.06, 0.8), Vector3(0, COUNTER_Y - 0.03, 0), dark_wood)
-	box(self, Vector3(12, 0.1, 8), Vector3(0, -0.05, 0), material(Color(0.12, 0.1, 0.09)))
-	box(self, Vector3(12, 5, 0.2), Vector3(0, 2.5, -1.6), material(Color(0.16, 0.12, 0.1)))
-	# Back bar: shelves of bottles.
-	for row in 2:
-		var y := 1.35 + row * 0.55
-		box(self, Vector3(width + 0.4, 0.04, 0.3), Vector3(0, y, -1.4), dark_wood)
-		for i in int((width + 0.2) / 0.22):
-			var hue := randf()
-			cylinder(self, 0.045, 0.3 + randf() * 0.1, Vector3(-width / 2.0 + 0.15 + i * 0.22, y + 0.17, -1.4),
-				material(Color.from_hsv(hue, 0.6, 0.5), 0.85))
+	var d: Node = dressing
+	# The room: a tiled floor; brick, then stained plaster, with pipes along the wall.
+	d.slab(self, Vector3(16, 0.1, 10), Vector3(0, -0.05, 0), "tiles")
+	d.slab(self, Vector3(16, 2.0, 0.2), Vector3(0, 1.0, -1.8), "brick")
+	d.slab(self, Vector3(16, 3.0, 0.2), Vector3(0, 3.5, -1.8), "plaster")
+	d.slab(self, Vector3(16, 0.08, 0.06), Vector3(0, 2.0, -1.68), "dark_steel")  # trim
+	d.pipe(self, Vector3(-8, 2.55, -1.6), Vector3(8, 2.55, -1.6), 0.06)
+	d.pipe(self, Vector3(-8, 2.72, -1.62), Vector3(8, 2.72, -1.62), 0.035)
+	# The back bar, a neon sign either side of it (the top of the screen is the HUD's).
+	d.back_bar(self, width + 0.4, Vector3(0, 0, -1.48), 2.1, 7)
+	d.neon(self, "Malört", Vector3(-width / 2.0 - 0.85, 1.85, -1.64), Color(1.0, 0.2, 0.32), 0.2)
+	d.neon(self, "OPEN", Vector3(width / 2.0 + 0.85, 1.65, -1.66), Color(0.25, 0.85, 1.0), 0.16)
+	# Clutter beyond the ends of the bar.
+	var side := width / 2.0 + 0.55
+	d.game_prop("radiator", self, Vector3(-side - 0.35, 0, -1.55), 0.75, 90.0)
+	d.game_prop("no_smoking", self, Vector3(-side - 0.35, 1.05, -1.69), 0.45)
+	d.game_prop("fire_alarm", self, Vector3(side + 0.3, 1.0, -1.68), 0.14)
+	d.keg(self, Vector3(side + 0.25, 0, -1.25))
+	d.keg(self, Vector3(side + 0.75, 0, -1.3))
+	d.keg(self, Vector3(side + 0.4, 0.63, -1.28))
+	d.game_prop("crate", self, Vector3(-side - 0.5, 0, -0.9), 0.45, 15.0)
+	# The counter, served from behind, and a lamp over each station.
+	d.counter(self, Vector3(width, COUNTER_Y, 0.7), Vector3.ZERO)
+	for i in player_ids.size():
+		d.pendant_lamp(self, Vector3((i - (player_ids.size() - 1) / 2.0) * SPACING + 0.12, 3.0, 0.35), 0.62, 0.8, 2.2)
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50, 20, 0)
 	sun.light_energy = 0.5
@@ -65,8 +81,8 @@ func build_scene() -> void:
 	add_child(camera)
 	camera.look_at_from_position(Vector3(0, 1.8, 1.9 + width * 0.3), Vector3(0, 1.3, -0.3))
 	camera.make_current()
-	_liquid_mat = material(Color(0.86, 0.8, 0.38), 0.9, 0.15)
-	set_info("ONE POUR EACH  -  STOP AT THE RED LINE")
+	_liquid_mat = props.beer_material()
+	set_info("ONE POUR EACH")
 
 
 func build_station(index: int, id: int, presence) -> void:
@@ -76,7 +92,7 @@ func build_station(index: int, id: int, presence) -> void:
 	stations.add_child(root)
 	bartender(root, id, presence, Vector3(0, 0, -0.5))  # close enough to reach the tap
 	# The tap: a column beside the glass (clear of the bartender's face), its spout over the glass.
-	var chrome := material(Color(0.55, 0.57, 0.62))
+	var chrome: Material = dressing.surface("steel", Color(1.2, 1.2, 1.25))
 	box(root, Vector3(0.07, TAP_Y - COUNTER_Y, 0.07), Vector3(-0.2, (TAP_Y + COUNTER_Y) / 2.0, 0.02), chrome)
 	box(root, Vector3(0.24, 0.05, 0.05), Vector3(-0.09, TAP_Y - 0.04, 0.02), chrome)
 	cylinder(root, 0.02, 0.06, Vector3(0, TAP_Y - 0.09, 0.02), chrome)
@@ -89,24 +105,20 @@ func build_station(index: int, id: int, presence) -> void:
 	grip.position = Vector3(0, 0.14, 0)
 	handle_pivot.add_child(grip)
 	_grip[id] = grip
-	# The glass, its contents and the line.
+	# The glass and what's in it (meshes rebuilt as it fills, in _show_level).
 	var glass_base := Vector3(0, COUNTER_Y, 0.02)
-	cylinder(root, GLASS_R * 0.85, GLASS_H, glass_base + Vector3(0, GLASS_H / 2.0, 0), material(Color(0.85, 0.95, 1.0), 0.22), GLASS_R)
+	props.pint_glass(root).position = glass_base
 	var pivot := Node3D.new()
-	pivot.position = glass_base + Vector3(0, 0.005, 0)
+	pivot.position = glass_base
 	root.add_child(pivot)
-	cylinder(pivot, GLASS_R * 0.8, 1.0, Vector3(0, 0.5, 0), _liquid_mat, GLASS_R * 0.95)
-	pivot.scale.y = 0.001
+	_mesh(pivot, null, Vector3.ZERO, _liquid_mat).name = "Beer"
+	_mesh(pivot, null, Vector3.ZERO, props.foam_material()).name = "Foam"
+	var bubbles: CPUParticles3D = props.bubbles(pivot)
+	bubbles.name = "Bubbles"
+	bubbles.position.y = Props.GLASS_BASE + 0.012
+	bubbles.emitting = false
 	_liquid[id] = pivot
-	var ring := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = GLASS_R * 0.98
-	torus.outer_radius = GLASS_R * 1.12
-	ring.mesh = torus
-	ring.material_override = material(Color(1.0, 0.15, 0.1), 1.0, 1.5)
-	ring.position = glass_base + Vector3(0, GLASS_H * 0.75, 0)
-	root.add_child(ring)
-	_ring[id] = ring
+	_foam[id] = 0.0
 	var stream_mesh := cylinder(root, 0.008, 1.0, Vector3.ZERO, _liquid_mat)
 	stream_mesh.visible = false
 	_stream[id] = stream_mesh
@@ -123,20 +135,21 @@ func build_station(index: int, id: int, presence) -> void:
 	_level[id] = 0.0
 
 
-## target: line height; flow: starting speed (glass per second); ramp: how fast it speeds up
-## while held; drip: how much more lands after letting go. Faster each round.
+## target: the fill to aim for, a whole percent; flow: starting speed (glass per second); ramp: how
+## fast it speeds up while held; drip: how much more lands after letting go; foam: the head while
+## pouring, as a share of the glass. Faster each round.
 func make_round_params(round_number: int, _total_rounds: int) -> Dictionary:
 	return {
-		"target": randf_range(0.55, 0.9),
+		"target": randi_range(50, 90) / 100.0,
 		"flow": randf_range(0.15, 0.2) * (1.0 + 0.2 * (round_number - 1)),
 		"ramp": randf_range(0.5, 1.0),
 		"drip": randf_range(0.03, 0.08),
+		"foam": randf_range(0.06, 0.12),
 	}
 
 
 func on_round_params() -> void:
-	for id in _ring:
-		_ring[id].position.y = COUNTER_Y + GLASS_H * params.target
+	set_info("POUR IT %d%% FULL  -  FOAM DOESN'T COUNT" % roundi(float(params.target) * 100.0))
 
 
 func update_player(id: int, pressed: bool, delta: float) -> void:
@@ -171,7 +184,7 @@ func evaluate_result(_id: int, raw: Dictionary) -> Dictionary:
 	var final: float = poured + (float(params.drip) if poured > 0.0 else 0.0)
 	var error: float = absf(final - float(params.target))
 	var bust := final > SPILL_AT
-	var text := "SPILLED!" if bust else ("PERFECT!" if error < PERFECT else "%+.1f%%" % ((final - params.target) * 100.0))
+	var text := "SPILLED!" if bust else ("PERFECT!" if error < PERFECT else "%.1f%%" % (final * 100.0))
 	return {"level": final, "error": error, "bust": bust, "text": text}
 
 
@@ -233,6 +246,9 @@ func _set_pouring(id: int, on: bool) -> void:
 		sfx(SND_TAP_ON, _handle[id], -8.0)
 		_pour_sound[id] = sfx_loop(SND_POUR, _liquid[id], -4.0)
 	else:
+		# The head settles into a thin collar.
+		create_tween().tween_method(_set_foam.bind(id), float(_foam[id]), minf(_foam[id], FOAM_REST), FOAM_SETTLE_S) \
+			.set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
 		rig.release("R", 0.3)
 		sfx(SND_TAP_OFF, _handle[id], -10.0)
 		stop_sound(_pour_sound.get(id), 0.12)
@@ -243,7 +259,9 @@ func _show_level(id: int) -> void:
 	if not _liquid.has(id):
 		return
 	var level: float = _level[id]
-	_liquid[id].scale.y = maxf(minf(level, SPILL_AT) * GLASS_H, 0.001)
+	if _pouring.get(id, false):  # the head builds as it pours (and settles when it stops: _set_pouring)
+		_foam[id] = float(params.get("foam", 0.08)) * GLASS_H * smoothstep(0.0, FOAM_BUILD, level)
+	_build_contents(id)
 	var spill := maxf(level - SPILL_AT, 0.0)
 	if spill > 0.0 and not _spilled.has(id):
 		_spilled[id] = true
@@ -252,8 +270,43 @@ func _show_level(id: int) -> void:
 		_pour_sound[id].pitch_scale = 0.85 + 0.35 * clampf(level, 0.0, 1.0)
 	_puddle[id].scale = Vector3.ONE * minf(0.1 + spill * 1.2, 0.3) if spill > 0.0 else Vector3(0.001, 1, 0.001)
 	_puddle[id].scale.y = 1.0
-	# The stream runs from the spout down to the liquid surface.
+	# The stream runs from the spout down to the top of the head.
 	var top := TAP_Y - 0.12
-	var bottom := COUNTER_Y + minf(level, SPILL_AT) * GLASS_H
+	var bottom := COUNTER_Y + _surface(level) + float(_foam[id])
 	_stream[id].scale.y = maxf(top - bottom, 0.01)
 	_stream[id].position = Vector3(0, (top + bottom) / 2.0, 0.02)
+
+
+## Height of the beer's surface above the bottom of the glass, for a fill level (0 = empty, 1 = brim).
+static func _surface(level: float) -> float:
+	return Props.GLASS_BASE + clampf(level, 0.0, SPILL_AT) * (GLASS_H - Props.GLASS_BASE)
+
+
+func _set_foam(foam: float, id: int) -> void:
+	if _pouring.get(id, false):
+		return  # poured again (can't happen in one round, but don't fight the pour)
+	_foam[id] = foam
+	_build_contents(id)
+
+
+## Rebuild the beer, its head and the bubbles for the current level and foam.
+func _build_contents(id: int) -> void:
+	var pivot: Node3D = _liquid.get(id)
+	if pivot == null:
+		return
+	var surface := _surface(_level[id])
+	var foam: float = _foam[id]
+	var shown: Array = _shown.get(id, [-1.0, -1.0])
+	if absf(shown[0] - surface) < 0.0005 and absf(shown[1] - foam) < 0.0005:
+		return
+	_shown[id] = [surface, foam]
+	var beer: MeshInstance3D = pivot.get_node("Beer")
+	var head: MeshInstance3D = pivot.get_node("Foam")
+	var depth := surface - Props.GLASS_BASE
+	beer.visible = depth > 0.002
+	head.visible = beer.visible and foam > 0.002
+	if beer.visible:
+		beer.mesh = Props.pint_fill(Props.GLASS_BASE, surface)
+	if head.visible:
+		head.mesh = Props.pint_fill(surface, surface + foam * 0.7, foam * 0.3)
+	Props.set_bubbles(pivot.get_node("Bubbles") as CPUParticles3D, depth - 0.03)

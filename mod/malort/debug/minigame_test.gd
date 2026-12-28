@@ -104,8 +104,11 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_play_started_ms = Time.get_ticks_msec()
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
 		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
-		if mg.name == "SlideTheGlass":  # ALICE mid-charge: leaning over, hand on the glass
-			_screenshot("%s_r%d_charge" % [mg.name, mg.round_number], 0.85)
+		if mg.name == "SlideTheGlass":  # ALICE winding up; in round 2 BOB straining at full power
+			_screenshot("%s_r%d_windup" % [mg.name, mg.round_number], 1.4)
+			if mg.round_number >= 2:
+				_screenshot("%s_r%d_strain" % [mg.name, mg.round_number], 2.05)
+				_closeup(mg, 0, "%s_r%d_hand" % [mg.name, mg.round_number], 1.7)
 	elif state_name == &"Finish":
 		if not ("_station_labels" in mg):  # bar games only
 			return
@@ -143,7 +146,8 @@ func _auto_ready() -> void:
 		_briefing_seen_ms = 0
 
 
-## ALICE: aim for perfect. BOB: hold forever in Steady Pour (spill), never press in Slide the Glass.
+## ALICE: aim for perfect. BOB: hold forever in Steady Pour (spill); in Slide the Glass, never press
+## (round 1), then hold forever (round 2).
 func _drive(mg: Node) -> void:
 	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
 	if mg.name == "SteadyPour":
@@ -152,12 +156,12 @@ func _drive(mg: Node) -> void:
 			var stop_at: float = mg.params.target - mg.params.drip
 			mg.debug_inputs[-1] = mg._level.get(-1, 0.0) < stop_at - 0.004
 	elif mg.name == "SlideTheGlass":
-		mg.debug_inputs[0] = false
+		# BOB: never slides in round 1; holds forever in round 2 (the auto-release: HELD TOO LONG).
+		mg.debug_inputs[0] = mg.round_number >= 2 and t > 0.3
 		if t > 0.5 and not mg.is_done(-1):
+			# ALICE: let go just short of the edge (power only climbs, so release on the way up).
 			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
-			var power: float = mg._power.get(-1, 0.0)
-			var holding: bool = mg.debug_inputs.get(-1, false)
-			mg.debug_inputs[-1] = not (holding and power > 0.3 and absf(power - want) < 0.02)
+			mg.debug_inputs[-1] = mg._power.get(-1, 0.0) < want - 0.04
 	elif mg.name == "Firewater" and mg.round_number == 2:
 		# Round 2: nobody moves and time is up at once, so sudden death has to finish the round.
 		for id in PLAYERS:
@@ -234,6 +238,32 @@ func _screenshot(name: String, delay: float) -> void:
 	_shots.append(ProjectSettings.globalize_path(path))
 
 
+## A close-up of a bartender's glass hand (two angles), to check the glass sits in the hand.
+func _closeup(mg: Node, id: int, name: String, delay: float) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await get_tree().create_timer(delay).timeout
+	if not is_instance_valid(mg) or not mg._glass.has(id):
+		return
+	var glass: Node3D = mg._glass[id]
+	var old := get_viewport().get_camera_3d()
+	var cam := Camera3D.new()
+	cam.fov = 35
+	mg.add_child(cam)
+	cam.make_current()
+	for view in [["front", Vector3(0.3, 0.3, 1.4)], ["behind", Vector3(-1.2, 0.5, 0.7)]]:
+		var at := glass.global_position + Vector3(0, 0.12, 0)
+		cam.look_at_from_position(at + (view[1] as Vector3), at)
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+		var path := "user://malort_shot_%s_%s.png" % [name, view[0]]
+		get_viewport().get_texture().get_image().save_png(path)
+		_shots.append(ProjectSettings.globalize_path(path))
+	if is_instance_valid(old):
+		old.make_current()
+	cam.queue_free()
+
+
 func _finish(outcome: String) -> void:
 	if _done:
 		return
@@ -248,6 +278,7 @@ func _finish(outcome: String) -> void:
 		"alice_wins_every_round": (pour_points + slide_points).all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
 		"bob_spills": "SPILLED!" in texts,
 		"bob_never_slid": "NEVER SLID" in texts,
+		"bob_held_too_long": "HELD TOO LONG" in texts,
 		"alice_close": _results.filter(func(r): return r.id == -1).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
 		"drink_callouts_for_events": "spilled" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
 		"firewater_players_ran": _arena_moved.size() == 2 and _arena_moved.values().all(func(d): return d > 2.0),

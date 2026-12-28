@@ -174,6 +174,13 @@ func action_pressed(id: int) -> bool:
 
 ## A box players can't walk through.
 func solid_box(parent: Node, size: Vector3, pos: Vector3, mat: Material) -> StaticBody3D:
+	var body := blocker(parent, size, pos)
+	box(body, size, Vector3.ZERO, mat)
+	return body
+
+
+## Collision only (dress it separately).
+func blocker(parent: Node, size: Vector3, pos: Vector3) -> StaticBody3D:
 	var body := StaticBody3D.new()
 	body.collision_layer = LAYER_WORLD
 	body.collision_mask = 0
@@ -183,7 +190,6 @@ func solid_box(parent: Node, size: Vector3, pos: Vector3, mat: Material) -> Stat
 	var col := CollisionShape3D.new()
 	col.shape = shape
 	body.add_child(col)
-	box(body, size, Vector3.ZERO, mat)
 	parent.add_child(body)
 	return body
 

@@ -297,9 +297,7 @@ func _drive(mg: Node) -> void:
 			mg.debug_inputs[me] = false
 		elif t > 0.5:
 			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
-			var power: float = mg._power.get(me, 0.0)
-			var holding: bool = mg.debug_inputs.get(me, false)
-			mg.debug_inputs[me] = not (holding and power > 0.3 and absf(power - want) < 0.02)
+			mg.debug_inputs[me] = mg._power.get(me, 0.0) < want - 0.04  # power only climbs
 
 
 ## Firewater: the host runs a lap and stops; the guest fetches the nearest item, walks up to the

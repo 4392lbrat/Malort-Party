@@ -1,6 +1,6 @@
 extends "res://malort/minigames/shared/arena_minigame.gd"
 ## FIREWATER: a bar-room brawl with vodka and matches. Last one standing. The rules:
-##   - Bottles of vodka and books of matches lie around. Run over one to carry it; tap to throw ~5 m.
+##   - Bottles of vodka and boxes of matches lie around. Run over one to carry it; tap to throw ~5 m.
 ##   - A bottle leaves a puddle where it lands; a player it hits is soaked (and splashes the floor).
 ##     Walking through a puddle soaks you too. Wet wears off after WET_S.
 ##   - A match lights the puddle it lands in (fire spreads to touching puddles) and sets fire to the
@@ -79,11 +79,12 @@ const SND_SCREAM := ["res://audio/unique/kato/kato scream1.ogg", "res://audio/un
 	"res://audio/unique/kato/kato scream3.ogg", "res://audio/unique/kato/kato scream4.ogg"]
 const SND_ALARM := "res://minigames/junk_platform/audio/junk platform indicator alarm.ogg"
 ## A carried item hangs from the right fist (rig.hand(), whose +Y runs along the fingers), neck up.
-const HELD_POSITION := Vector3(0, 0.9, 0)
+## In the right hand (hand space, unscaled): the bottle hangs by its neck, the matches sit in the palm.
+const HELD_POSITION := {VODKA: Vector3(0, 0.9, 0), MATCHES: Vector3(0, 0.32, 0)}
 const HELD_ROTATION := Vector3(PI, 0, 0)
+const FLOOR_SCALE := 1.8  # items lying about are drawn big so they read from the high camera
+const SPIN_SPEED := 1.2  # radians a second, for items lying about
 
-var _wood: StandardMaterial3D
-var _dark_wood: StandardMaterial3D
 var _items_node: Node3D
 var _fire_node: Node3D
 var _flame_mesh: QuadMesh
@@ -368,7 +369,7 @@ func _drop_held(id: int) -> void:
 	item.node.reparent(_items_node, false)
 	item.node.position = Vector3(at.x, 0.0, at.z)
 	item.node.rotation = Vector3.ZERO
-	item.node.scale = Vector3.ONE
+	item.node.scale = Vector3.ONE * FLOOR_SCALE
 
 
 # --- Fire (host) -----------------------------------------------------------------------------
@@ -482,19 +483,16 @@ func _add_item(item_id: int, kind: String, at: Vector3) -> void:
 	var node := Node3D.new()
 	node.name = "Item%d" % item_id
 	node.position = at
+	node.rotation.y = randf() * TAU
+	node.scale = Vector3.ONE * FLOOR_SCALE
 	_items_node.add_child(node)
 	if kind == VODKA:
-		var glass := material(Color(0.8, 0.9, 1.0), 0.55)
-		cylinder(node, 0.07, 0.24, Vector3(0, 0.12, 0), glass)
-		cylinder(node, 0.025, 0.1, Vector3(0, 0.29, 0), glass, 0.02)
-		cylinder(node, 0.072, 0.08, Vector3(0, 0.12, 0), material(Color(0.85, 0.15, 0.12)))  # label
+		props.vodka_bottle(node)
 	else:
-		box(node, Vector3(0.16, 0.03, 0.1), Vector3(0, 0.02, 0), material(Color(0.8, 0.12, 0.1)))
-		for i in 3:
-			box(node, Vector3(0.012, 0.012, 0.05), Vector3(-0.03 + 0.03 * i, 0.045, 0.02), material(Color(1, 0.85, 0.6), 1.0, 0.3))
-	# A soft ring on the floor so items read from the high camera.
-	var ring := cylinder(node, 0.28, 0.01, Vector3(0, 0.006, 0),
-		material(Color(0.9, 0.85, 0.5) if kind == VODKA else Color(1.0, 0.45, 0.2), 0.35, 0.6))
+		props.matchbox(node)
+	# A soft ring on the floor so items read from the high camera: blue for vodka, orange for fire.
+	var ring := cylinder(node, 0.2, 0.01, Vector3(0, 0.006, 0),
+		material(Color(0.35, 0.7, 1.0) if kind == VODKA else Color(1.0, 0.45, 0.1), 0.35, 0.6))
 	ring.name = "Ring"
 	items[item_id] = {"kind": kind, "node": node, "holder": NOBODY, "flight": null}
 
@@ -508,6 +506,7 @@ func _animate_flights(_delta: float) -> void:
 			item.node.position = _arc(f, f.t)
 			item.node.rotation.x += get_process_delta_time() * 14.0
 		elif item.holder == NOBODY:
+			item.node.rotation.y += get_process_delta_time() * SPIN_SPEED
 			var ring: Node3D = item.node.get_node_or_null("Ring")
 			if ring:
 				ring.scale = Vector3.ONE * (1.0 + 0.12 * sin(Time.get_ticks_msec() / 220.0))
@@ -668,7 +667,7 @@ func _pickup_rpc(item_id: int, player_id: int) -> void:
 	if ring:
 		ring.visible = false
 	item.node.reparent(p.rig.hand("R"), false)
-	item.node.position = HELD_POSITION
+	item.node.position = HELD_POSITION[item.kind]
 	item.node.rotation = HELD_ROTATION
 	item.node.scale = Vector3.ONE / CHARACTER_SCALE  # the hand is scaled with the character
 	sfx(SND_PICKUP_BOTTLE if item.kind == VODKA else SND_PICKUP_MATCHES, p, -6.0)
@@ -826,32 +825,39 @@ func _sudden_death_rpc() -> void:
 # --- The room ----------------------------------------------------------------------------------
 
 func build_arena() -> void:
-	_wood = material(Color(0.32, 0.18, 0.09))
-	_dark_wood = material(Color(0.2, 0.11, 0.05))
-	var floor_mat := material(Color(0.24, 0.17, 0.11))
-	var wall_mat := material(Color(0.16, 0.12, 0.1))
+	var d: Node = dressing
 	var hx := ROOM.x / 2.0
 	var hz := ROOM.y / 2.0
-	solid_box(world, Vector3(ROOM.x + 1.0, 0.2, ROOM.y + 1.0), Vector3(0, -0.1, 0), floor_mat)
-	# Floor boards: thin darker strips, purely visual.
-	for i in int(ROOM.x / 0.6):
-		box(world, Vector3(0.03, 0.005, ROOM.y), Vector3(-hx + 0.6 * i, 0.002, 0), _dark_wood)
-	# Low walls all round (the camera looks over them).
-	solid_box(world, Vector3(ROOM.x + 1.0, WALL_H, 0.5), Vector3(0, WALL_H / 2.0, -hz - 0.25), wall_mat)
-	solid_box(world, Vector3(ROOM.x + 1.0, WALL_H * 0.5, 0.5), Vector3(0, WALL_H * 0.25, hz + 0.25), wall_mat)
-	solid_box(world, Vector3(0.5, WALL_H, ROOM.y), Vector3(-hx - 0.25, WALL_H / 2.0, 0), wall_mat)
-	solid_box(world, Vector3(0.5, WALL_H, ROOM.y), Vector3(hx + 0.25, WALL_H / 2.0, 0), wall_mat)
-	# The bar along the back wall, with shelves of bottles behind it.
-	solid_box(world, Vector3(7.0, 1.05, 0.7), Vector3(0, 0.525, -hz + 0.65), _wood)
-	box(world, Vector3(7.2, 0.06, 0.8), Vector3(0, 1.08, -hz + 0.65), _dark_wood)
+	# Floor: worn planks in the room, concrete outside it.
+	solid_box(world, Vector3(ROOM.x + 1.0, 0.2, ROOM.y + 1.0), Vector3(0, -0.1, 0), d.surface("planks", Color(0.8, 0.75, 0.7)))
+	d.slab(world, Vector3(34, 0.1, 26), Vector3(0, -0.15, -2.0), "concrete", Color(0.75, 0.72, 0.7))
+	# Low brick walls all round (the camera looks over them), capped in steel, pipes along the sides.
+	_wall(Vector3(ROOM.x + 1.0, WALL_H, 0.5), Vector3(0, WALL_H / 2.0, -hz - 0.25))
+	_wall(Vector3(ROOM.x + 1.0, WALL_H * 0.5, 0.5), Vector3(0, WALL_H * 0.25, hz + 0.25))
+	_wall(Vector3(0.5, WALL_H, ROOM.y), Vector3(-hx - 0.25, WALL_H / 2.0, 0))
+	_wall(Vector3(0.5, WALL_H, ROOM.y), Vector3(hx + 0.25, WALL_H / 2.0, 0))
+	for side in [-1.0, 1.0]:
+		d.pipe(world, Vector3(side * (hx + 0.4), WALL_H + 0.07, -hz - 0.4), Vector3(side * (hx + 0.4), WALL_H + 0.07, hz + 0.4), 0.06)
+	# Behind the bar the back wall goes up, with a backlit back bar and neon either side
+	# (not over it: the top of the screen is the HUD's).
+	d.slab(world, Vector3(ROOM.x + 1.0, 1.4, 0.5), Vector3(0, WALL_H + 0.7, -hz - 0.25), "brick")
+	d.slab(world, Vector3(ROOM.x + 1.0, 1.6, 0.5), Vector3(0, WALL_H + 2.2, -hz - 0.25), "plaster")
+	d.pipe(world, Vector3(-hx - 0.5, 3.05, -hz + 0.05), Vector3(hx + 0.5, 3.05, -hz + 0.05), 0.07)
+	d.back_bar(world, 7.6, Vector3(0, 0, -hz + 0.2), 2.6, 7, false)
+	d.neon(world, "Malört", Vector3(-hx + 1.6, 2.2, -hz + 0.03), Color(1.0, 0.2, 0.32), 0.36)
+	d.neon(world, "FIREWATER", Vector3(hx - 1.8, 2.25, -hz + 0.03), Color(1.0, 0.55, 0.1), 0.22)
+	d.game_prop("door", world, Vector3(hx - 0.6, 0, -hz + 0.02), 2.0)
+	# The bar along the back wall, a few bottles left on it.
+	blocker(world, Vector3(7.0, 1.05, 0.7), Vector3(0, 0.525, -hz + 0.65))
+	d.counter(world, Vector3(7.0, 1.05, 0.7), Vector3(0, 0, -hz + 0.65))
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 7  # the same shelf on every peer
-	for i in 26:
-		cylinder(world, 0.045, 0.32, Vector3(-3.4 + i * 0.27, 1.27, -hz + 0.75),
-			material(Color.from_hsv(rng.randf(), 0.5, 0.55), 0.85))
-	# Tables to dodge round (cover from throws).
+	rng.seed = 3  # the same on every peer
+	for x in [-3.1, -2.95, -1.2, 0.4, 0.52, 2.3, 3.0]:
+		props.liquor_bottle(world, rng.randi_range(0, 5)).position = Vector3(x, 1.05, -hz + 0.62 + rng.randf_range(-0.1, 0.1))
+	# Tables to dodge round (cover from throws), a lamp over each.
 	for at in TABLES:
 		_table(at)
+	_clutter(hx, hz)
 	_fire_node = Node3D.new()
 	_fire_node.name = "Fire"
 	add_child(_fire_node)
@@ -869,9 +875,44 @@ func spawn_points(count: int) -> Array:
 	return corners.slice(0, maxi(count, 1))
 
 
+func _wall(size: Vector3, pos: Vector3) -> void:
+	blocker(world, size, pos)
+	dressing.slab(world, size, pos, "brick")
+	dressing.slab(world, Vector3(size.x + 0.02, 0.05, size.z + 0.02), pos + Vector3(0, size.y / 2.0 + 0.025, 0), "dark_steel")
+
+
+## A square pub table (the collision is the same box as ever), two stools tucked under it, a lamp over it.
 func _table(at: Vector3) -> void:
-	solid_box(world, Vector3(1.1, 0.75, 1.1), at + Vector3(0, 0.375, 0), _wood)
-	box(world, Vector3(1.2, 0.05, 1.2), at + Vector3(0, 0.77, 0), _dark_wood)
+	blocker(world, Vector3(1.1, 0.75, 1.1), at + Vector3(0, 0.375, 0))
+	dressing.slab(world, Vector3(1.2, 0.05, 1.2), at + Vector3(0, 0.75, 0), "dark_planks")
+	dressing.slab(world, Vector3(1.0, 0.1, 1.0), at + Vector3(0, 0.67, 0), "dark_steel")
+	for corner in [Vector3(-0.45, 0, -0.45), Vector3(0.45, 0, -0.45), Vector3(-0.45, 0, 0.45), Vector3(0.45, 0, 0.45)]:
+		dressing.slab(world, Vector3(0.06, 0.72, 0.06), at + corner + Vector3(0, 0.36, 0), "dark_steel")
+	dressing.stool(world, at + Vector3(-0.42, 0, 0.5), 0.62)
+	dressing.stool(world, at + Vector3(0.5, 0, -0.38), 0.62)
+	dressing.pendant_lamp(world, at + Vector3(0, 4.0, 0), 2.1, 1.2, 3.5)
+
+
+## Storage clutter outside the walls, where the camera sees past them.
+func _clutter(hx: float, hz: float) -> void:
+	var d: Node = dressing
+	var w := hx + 0.9  # just outside a side wall
+	d.game_prop("shelf", world, Vector3(-w - 0.3, 0, -2.6), 2.2, 90.0)
+	d.game_prop("box", world, Vector3(-w - 0.2, 0, -0.6), 0.5, 20.0)
+	d.game_prop("box", world, Vector3(-w - 0.25, 0.5, -0.55), 0.4, -15.0)
+	d.game_prop("crate", world, Vector3(-w - 0.4, 0, 1.4), 0.7, 8.0)
+	d.game_prop("pallet", world, Vector3(-w - 1.4, 0, 3.0), 1.6, 90.0)
+	d.game_prop("boiler", world, Vector3(-w - 1.6, 0, -1.0), 2.6)
+	d.keg(world, Vector3(w + 0.25, 0, -2.8))
+	d.keg(world, Vector3(w + 0.7, 0, -2.5))
+	d.keg(world, Vector3(w + 0.45, 0.63, -2.65))
+	d.keg(world, Vector3(w + 0.2, 0, -1.6), true)
+	d.game_prop("crate", world, Vector3(w + 0.4, 0, 0.6), 0.7, -10.0)
+	d.game_prop("crate", world, Vector3(w + 0.5, 0.7, 0.65), 0.6, 25.0)
+	d.game_prop("trolley", world, Vector3(w + 1.4, 0, 2.6), 1.0, 75.0)
+	d.game_prop("cabinet", world, Vector3(w + 1.7, 0, -0.6), 1.7, -90.0)
+	d.game_prop("radiator", world, Vector3(-w + 0.05, 0, hz - 0.8), 0.7, 90.0)
+	d.hazard(world, Vector3(ROOM.x + 1.6, 0.01, 0.25), Vector3(0, -0.095, hz + 0.75))
 
 
 func _lights() -> void:
