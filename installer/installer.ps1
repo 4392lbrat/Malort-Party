@@ -120,6 +120,12 @@ $modDir = Join-Path $GameDir "malort"
 $cfg = Join-Path $GameDir "override.cfg"
 $backup = Join-Path $GameDir "override.cfg.before-malort"
 $ours = (Test-Path -LiteralPath $cfg) -and ((Get-Content -LiteralPath $cfg -Raw) -match $Marker)
+# Only ever delete a malort folder we put there (it has our pack in it).
+$modIsOurs = Test-Path -LiteralPath (Join-Path $modDir "malort.pck")
+if ((Test-Path -LiteralPath $modDir) -and -not $modIsOurs) {
+    Say "The game folder already has a 'malort' folder that isn't from this mod, so nothing was changed:`n$modDir" "Warning"
+    exit 1
+}
 
 try {
     if ($Uninstall) {
