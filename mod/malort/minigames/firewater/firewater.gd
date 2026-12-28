@@ -1,0 +1,838 @@
+extends "res://malort/minigames/shared/arena_minigame.gd"
+## FIREWATER: a bar-room brawl with vodka and matches. Last one standing. The rules:
+##   - Bottles of vodka and books of matches lie around. Run over one to carry it; tap to throw ~5 m.
+##   - A bottle leaves a puddle where it lands; a player it hits is soaked (and splashes the floor).
+##     Walking through a puddle soaks you too. Wet wears off after WET_S.
+##   - A match lights the puddle it lands in (fire spreads to touching puddles) and sets fire to the
+##     player it hits.
+##   - Fire: wet players catch fire at once. Dry players are singed the first time (slowed, with a
+##     moment to get out) and catch fire the second. Burning players run a little faster, set fire to
+##     anyone they touch and any puddle they cross, and die after BURN_S.
+##   - Kills go to whoever's match started the fire (+1). Dying in your own fire: drink double.
+##   - After play_seconds: sudden death. Puddles appear and catch fire until one player is left (or
+##     SUDDEN_DEATH_S more pass and the survivors share it).
+##
+## Everything is decided by the host and shown on every peer through RPCs:
+##   Items: the host lays out the first ones in the round params and tops them up (_spawn_item_rpc).
+##   Walking over an item picks it up if your hands are empty (_pickup_rpc). The controlling peer
+##   taps to ask the host to throw (_throw_request_rpc, with where it is and which way it faces);
+##   the host flies the item along a fixed arc, checks walls and players each frame, and announces
+##   where it landed and whom it hit (_land_rpc). Every peer animates the arc from _throw_rpc.
+##   Fire: puddles (_puddle_rpc, _puddle_fire_rpc, _puddle_gone_rpc) and player states
+##   (_status_rpc: wet, dry, singed, burning). Speed effects read those states, so the peer that
+##   moves a player slows it down itself.
+
+## Host: a thrown item came down (for tests). hit_id is NOBODY for the floor or a wall.
+signal item_landed(kind: String, at: Vector3, hit_id: int, thrower_id: int)
+
+const ROOM := Vector2(13.0, 9.0)  # floor size (x, z), metres
+const WALL_H := 1.1
+const TABLES := [Vector3(-3.2, 0, -0.6), Vector3(3.2, 0, -0.6), Vector3(0, 0, 1.9), Vector3(-4.4, 0, 2.6), Vector3(4.4, 0, 2.6)]
+## Where items and sudden-death puddles may appear (the open floor in front of the bar).
+const ITEM_AREA := Rect2(-5.8, -2.9, 11.6, 6.9)
+
+const VODKA := "vodka"
+const MATCHES := "matches"
+const PICKUP_RADIUS := 0.75
+const THROW_DISTANCE := 5.0
+const THROW_SECONDS := 0.5
+const THROW_FROM_HEIGHT := 1.15
+const THROW_ARC_HEIGHT := 0.7  # extra height at the middle of the throw
+const HIT_RADIUS := 0.6
+const THROW_COOLDOWN_MS := 300
+const RESPAWN_SECONDS := 2.5
+
+const PUDDLE_RADIUS := 0.75
+const SPLASH_RADIUS := 0.55  # the puddle under a player a bottle hit
+const MAX_PUDDLES := 16  # the oldest wet one dries up to make room
+const PUDDLE_DRY_S := 25.0
+const PUDDLE_BURN_S := 5.0
+const SPREAD_DELAY_S := 0.25  # fire jumps to a touching puddle after this
+const WET_S := 8.0
+const SINGE_SLOW_S := 1.5
+const SINGE_SLOW := 0.55
+const SINGE_GRACE_S := 1.0  # after a singe, fire can't touch you for this long (time to get out)
+const BURN_S := 1.5
+const BURN_SPEED := 1.15
+const CONTACT_RADIUS := 0.75  # a burning player sets fire to anyone this close
+const SUDDEN_DEATH_S := 30.0
+const SUDDEN_DEATH_EVERY_S := 1.6
+const SUDDEN_DEATH_FUSE_S := 1.5  # a sudden-death puddle catches fire this long after it appears
+
+## Player states (_status_rpc).
+const DRY := "dry"
+const WET := "wet"
+const SINGED := "singed"
+const BURNING := "burning"
+
+var _wood: StandardMaterial3D
+var _dark_wood: StandardMaterial3D
+var _items_node: Node3D
+var _fire_node: Node3D
+var _flame_mesh: QuadMesh
+var _drop_mesh: QuadMesh
+
+## Every peer: item id -> {kind, node, holder (player id or NOBODY), flight ({from, to, t, ...}) or null}.
+var items: Dictionary = {}
+## Every peer: player id -> item id they carry.
+var held: Dictionary = {}
+## Every peer: puddle id -> {pos, radius, fire, node, disc, flames, light}, plus on the host
+## {owner, until, ignite_at, ignite_owner} (times in ms).
+var puddles: Dictionary = {}
+## Every peer: player id -> {wet, singed, burning, slow_until (ms, local clock), fx: {...}}.
+var status: Dictionary = {}
+
+var _next_item_id: int = 1  # host
+var _respawn_left: float = RESPAWN_SECONDS  # host
+var _last_throw_ms: Dictionary = {}  # host: player id -> time of their last throw
+var _next_puddle_id: int = 1  # host
+var _wet_until: Dictionary = {}  # host: player id -> ms
+var _singed: Dictionary = {}  # host: player id -> true once singed this round
+var _grace_until: Dictionary = {}  # host: player id -> ms
+var _burning: Dictionary = {}  # host: player id -> {until, owner}
+var _sudden_death: bool = false  # host
+var _sudden_end_ms: int = 0  # host
+var _sudden_next: float = 0.0  # host
+
+
+func _ready() -> void:
+	play_seconds = 90.0
+	results_seconds = 4.0
+	super._ready()
+
+
+## Host: the first items, so every peer shows them during the countdown.
+func make_round_params(_round_number: int, _total_rounds: int) -> Dictionary:
+	var list: Array = []
+	var taken: Array = []
+	for kind in _wanted_kinds({}):
+		var at := _free_spot(taken)
+		taken.append(at)
+		list.append([_next_item_id, kind, at])
+		_next_item_id += 1
+	return {"items": list}
+
+
+func on_round_params() -> void:
+	super.on_round_params()
+	for entry in params.get("items", []):
+		_add_item(entry[0], entry[1], entry[2])
+
+
+func update_play(delta: float) -> void:
+	for id in players:
+		if controls(id) and is_alive(id) and action_pressed(id) and held.has(id):
+			var p: Node3D = players[id]
+			_throw_request_rpc.rpc_id(1, id, p.position, p.net_facing)
+	_animate_flights(delta)
+	_animate_fire()
+	if multiplayer.is_server() and not round_over:
+		_host_pickups()
+		_host_flights()
+		_host_fire()
+		_respawn_left -= delta
+		if _respawn_left <= 0.0:
+			_respawn_left = RESPAWN_SECONDS
+			_host_respawn()
+		if _sudden_death:
+			_host_sudden_death(delta)
+
+
+func speed_factor(id: int) -> float:
+	var s: Dictionary = status.get(id, {})
+	if s.get("burning", false):
+		return BURN_SPEED
+	if Time.get_ticks_msec() < int(s.get("slow_until", 0)):
+		return SINGE_SLOW
+	return 1.0
+
+
+func on_player_left(id: int) -> void:
+	if held.has(id):
+		_drop_held(id)
+	if multiplayer.is_server():
+		_burning.erase(id)
+		_wet_until.erase(id)
+	super.on_player_left(id)
+
+
+## Time's up with two or more standing: sudden death.
+func on_time_up() -> void:
+	if alive_ids().size() <= 1:
+		end_with_survivors()
+		return
+	_sudden_death = true
+	_sudden_end_ms = Time.get_ticks_msec() + int(SUDDEN_DEATH_S * 1000.0)
+	_info_rpc.rpc("SUDDEN DEATH")
+
+
+func on_killed(id: int, killer_id: int, cause: String) -> void:
+	_burning.erase(id)
+	_wet_until.erase(id)
+	if cause == "self":
+		malort_event.emit(id, 2, "set yourself on fire", false)
+	else:
+		malort_event.emit(id, 1, "burned", false)
+	if killer_id != NOBODY and killer_id != id:
+		malort_event.emit(killer_id, 1, "kill", true)
+
+
+func on_survivor(id: int) -> void:
+	malort_event.emit(id, 1, "last one standing", true)
+
+
+func on_death_shown(id: int, _cause: String) -> void:
+	if held.has(id):
+		_drop_held(id)
+	var p: Node3D = players.get(id)
+	if p == null:
+		return
+	_overlay(p, material(Color(0.04, 0.03, 0.025), 0.85))  # charred
+	var s: Dictionary = _status_of(id)
+	if s.fx.has("drips"):
+		s.fx.drips.emitting = false
+	if s.fx.has("flames"):
+		get_tree().create_timer(0.7).timeout.connect(func() -> void:
+			if is_instance_valid(s.fx.flames):
+				s.fx.flames.emitting = false
+				s.fx.light.visible = false)
+	_smoke(p, Vector3(0, 0.5, 0), 24)
+
+
+## Host, when a thrown item comes down (hit_id is NOBODY for the floor or a wall).
+func on_item_landed(kind: String, at: Vector3, hit_id: int, thrower_id: int) -> void:
+	if kind == VODKA:
+		if hit_id != NOBODY:
+			_make_wet(hit_id)
+			_add_puddle(players[hit_id].position, SPLASH_RADIUS)
+		else:
+			_add_puddle(at, PUDDLE_RADIUS)
+		return
+	if hit_id != NOBODY:
+		_fire_contact(hit_id, thrower_id)
+		return
+	var lit := false
+	for pid in puddles:
+		var p: Dictionary = puddles[pid]
+		if not p.fire and _flat(at).distance_to(_flat(p.pos)) < p.radius + 0.15:
+			_ignite_puddle(pid, thrower_id)
+			lit = true
+	if not lit:
+		_fizzle_rpc.rpc(at)
+
+
+# --- Items (host) ----------------------------------------------------------------------------
+
+## How many of each item should be lying around: plenty of vodka, fewer matches.
+func _targets() -> Dictionary:
+	var n := player_ids.size()
+	return {VODKA: n + 2, MATCHES: maxi(2, n - 1)}
+
+
+## The kinds missing from the floor and hands, given the current counts.
+func _wanted_kinds(counts: Dictionary) -> Array:
+	var out: Array = []
+	var targets := _targets()
+	for kind in targets:
+		for i in maxi(0, targets[kind] - int(counts.get(kind, 0))):
+			out.append(kind)
+	return out
+
+
+func _random_spot() -> Vector3:
+	return Vector3(randf_range(ITEM_AREA.position.x, ITEM_AREA.end.x), 0.0,
+		randf_range(ITEM_AREA.position.y, ITEM_AREA.end.y))
+
+
+## A random open spot on the floor, clear of tables, items, players and fire.
+func _free_spot(avoid: Array) -> Vector3:
+	var best := Vector3.ZERO
+	for attempt in 30:
+		var at := _random_spot()
+		var ok := true
+		for t in TABLES:
+			if absf(at.x - t.x) < 0.95 and absf(at.z - t.z) < 0.95:
+				ok = false
+		for other in avoid:
+			if _flat(at).distance_to(_flat(other)) < 0.9:
+				ok = false
+		for id in players:
+			if _flat(at).distance_to(_flat(players[id].position)) < 1.3:
+				ok = false
+		for pid in puddles:
+			if puddles[pid].fire and _flat(at).distance_to(_flat(puddles[pid].pos)) < puddles[pid].radius + 0.3:
+				ok = false
+		best = at
+		if ok:
+			break
+	return best
+
+
+func _host_respawn() -> void:
+	var counts := {}
+	var taken: Array = []
+	for item_id in items:
+		var item: Dictionary = items[item_id]
+		counts[item.kind] = int(counts.get(item.kind, 0)) + 1
+		taken.append(item.node.position)
+	var wanted := _wanted_kinds(counts)
+	if wanted.is_empty():
+		return
+	wanted.shuffle()
+	_spawn_item_rpc.rpc(_next_item_id, wanted[0], _free_spot(taken))
+	_next_item_id += 1
+
+
+func _host_pickups() -> void:
+	for id in players:
+		if held.has(id) or not is_alive(id):
+			continue
+		var at := _flat(players[id].position)
+		for item_id in items:
+			var item: Dictionary = items[item_id]
+			if item.holder == NOBODY and item.flight == null and at.distance_to(_flat(item.node.position)) < PICKUP_RADIUS:
+				_pickup_rpc.rpc(item_id, id)
+				break
+
+
+## Host: move thrown items along their arcs; stop them at walls, tables and players.
+func _host_flights() -> void:
+	var space := world.get_world_3d().direct_space_state  # the minigame root isn't a Node3D
+	for item_id in items.keys():
+		var item: Dictionary = items[item_id]
+		if item.flight == null:
+			continue
+		var f: Dictionary = item.flight
+		var before := _arc(f, f.host_t)
+		f.host_t = minf(1.0, f.host_t + get_process_delta_time() / THROW_SECONDS)
+		var now := _arc(f, f.host_t)
+		# Players: anyone alive but the thrower, within reach of the item at body height.
+		for id in players:
+			if id == f.thrower or not is_alive(id) or now.y > 2.0:
+				continue
+			if _flat(now).distance_to(_flat(players[id].position)) < HIT_RADIUS:
+				_land(item_id, players[id].position, id)
+				break
+		if not items.has(item_id):
+			continue
+		var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(before, now, LAYER_WORLD))
+		if not hit.is_empty():
+			var back: Vector3 = hit.position - (now - before).normalized() * 0.15
+			_land(item_id, Vector3(back.x, 0.0, back.z), NOBODY)
+		elif f.host_t >= 1.0:
+			_land(item_id, Vector3(now.x, 0.0, now.z), NOBODY)
+
+
+func _land(item_id: int, at: Vector3, hit_id: int) -> void:
+	var item: Dictionary = items[item_id]
+	var kind: String = item.kind
+	var thrower: int = item.flight.thrower
+	at.x = clampf(at.x, -ROOM.x / 2.0 + 0.2, ROOM.x / 2.0 - 0.2)
+	at.z = clampf(at.z, -ROOM.y / 2.0 + 0.2, ROOM.y / 2.0 - 0.2)
+	_land_rpc.rpc(item_id, at, hit_id)
+	on_item_landed(kind, at, hit_id, thrower)
+	item_landed.emit(kind, at, hit_id, thrower)
+
+
+func _drop_held(id: int) -> void:
+	var item_id: int = held[id]
+	held.erase(id)
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty():
+		return
+	item.holder = NOBODY
+	item.node.get_node("Ring").visible = true
+	var at: Vector3 = players[id].position if players.has(id) else item.node.global_position
+	item.node.reparent(_items_node, false)
+	item.node.position = Vector3(at.x, 0.0, at.z)
+	item.node.rotation = Vector3.ZERO
+
+
+# --- Fire (host) -----------------------------------------------------------------------------
+
+func _add_puddle(at: Vector3, radius: float, fuse: float = 0.0) -> int:
+	var wet: Array = puddles.keys().filter(func(pid): return not puddles[pid].fire)
+	if puddles.size() >= MAX_PUDDLES and not wet.is_empty():
+		_puddle_gone_rpc.rpc(wet.min(), false)  # ids grow, so the smallest is the oldest
+	var pid := _next_puddle_id
+	_next_puddle_id += 1
+	_puddle_rpc.rpc(pid, Vector3(at.x, 0.0, at.z), radius, fuse)  # call_local: the entry exists after this
+	var p: Dictionary = puddles[pid]
+	p.owner = NOBODY
+	p.until = Time.get_ticks_msec() + int(PUDDLE_DRY_S * 1000.0)
+	p.ignite_at = Time.get_ticks_msec() + int(fuse * 1000.0) if fuse > 0.0 else 0
+	p.ignite_owner = NOBODY
+	return pid
+
+
+func _ignite_puddle(pid: int, owner: int) -> void:
+	var p: Dictionary = puddles.get(pid, {})
+	if p.is_empty() or p.fire:
+		return
+	p.owner = owner
+	p.until = Time.get_ticks_msec() + int(PUDDLE_BURN_S * 1000.0)
+	_puddle_fire_rpc.rpc(pid)
+
+
+func _make_wet(id: int) -> void:
+	if not is_alive(id) or _burning.has(id):
+		return
+	var was := _wet_until.has(id)
+	_wet_until[id] = Time.get_ticks_msec() + int(WET_S * 1000.0)
+	if not was:
+		_status_rpc.rpc(id, WET)
+
+
+## Fire touches a player. owner is whoever started that fire (credited with the kill).
+func _fire_contact(id: int, owner: int) -> void:
+	var now := Time.get_ticks_msec()
+	if not is_alive(id) or _burning.has(id) or now < int(_grace_until.get(id, 0)):
+		return
+	if _wet_until.has(id) or _singed.has(id):
+		_wet_until.erase(id)
+		_burning[id] = {"until": now + int(BURN_S * 1000.0), "owner": owner}
+		_status_rpc.rpc(id, BURNING)
+	else:
+		_singed[id] = true
+		_grace_until[id] = now + int(SINGE_GRACE_S * 1000.0)
+		_status_rpc.rpc(id, SINGED)
+
+
+func _host_fire() -> void:
+	var now := Time.get_ticks_msec()
+	for pid in puddles.keys():
+		var p: Dictionary = puddles[pid]
+		if p.fire:
+			if now > p.until:
+				_puddle_gone_rpc.rpc(pid, true)
+				continue
+			for qid in puddles:  # spread to touching puddles, a moment later
+				var q: Dictionary = puddles[qid]
+				if not q.fire and q.ignite_at == 0 and _flat(p.pos).distance_to(_flat(q.pos)) < p.radius + q.radius:
+					q.ignite_at = now + int(SPREAD_DELAY_S * 1000.0)
+					q.ignite_owner = p.owner
+		elif p.ignite_at > 0 and now >= p.ignite_at:
+			_ignite_puddle(pid, p.ignite_owner)
+		elif now > p.until:
+			_puddle_gone_rpc.rpc(pid, false)
+	for id in alive_ids():
+		var at := _flat(players[id].position)
+		if _burning.has(id):
+			var b: Dictionary = _burning[id]
+			if now >= b.until:
+				kill(id, b.owner, "self" if b.owner == id else "burned")
+				continue
+			for other in alive_ids():
+				if other != id and _flat(players[other].position).distance_to(at) < CONTACT_RADIUS:
+					_fire_contact(other, b.owner)
+			for pid in puddles:
+				if not puddles[pid].fire and at.distance_to(_flat(puddles[pid].pos)) < puddles[pid].radius:
+					_ignite_puddle(pid, b.owner)
+			continue
+		for pid in puddles:
+			var p: Dictionary = puddles[pid]
+			if at.distance_to(_flat(p.pos)) < p.radius:
+				if p.fire:
+					_fire_contact(id, p.owner)
+				else:
+					_make_wet(id)
+		if _wet_until.has(id) and now > int(_wet_until[id]):
+			_wet_until.erase(id)
+			_status_rpc.rpc(id, DRY)
+
+
+func _host_sudden_death(delta: float) -> void:
+	if Time.get_ticks_msec() > _sudden_end_ms:
+		_sudden_death = false
+		end_with_survivors()
+		return
+	_sudden_next -= delta
+	if _sudden_next > 0.0:
+		return
+	_sudden_next = SUDDEN_DEATH_EVERY_S
+	_add_puddle(_random_spot(), PUDDLE_RADIUS, SUDDEN_DEATH_FUSE_S)
+
+
+# --- Every peer --------------------------------------------------------------------------------
+
+func _add_item(item_id: int, kind: String, at: Vector3) -> void:
+	var node := Node3D.new()
+	node.name = "Item%d" % item_id
+	node.position = at
+	_items_node.add_child(node)
+	if kind == VODKA:
+		var glass := material(Color(0.8, 0.9, 1.0), 0.55)
+		cylinder(node, 0.07, 0.24, Vector3(0, 0.12, 0), glass)
+		cylinder(node, 0.025, 0.1, Vector3(0, 0.29, 0), glass, 0.02)
+		cylinder(node, 0.072, 0.08, Vector3(0, 0.12, 0), material(Color(0.85, 0.15, 0.12)))  # label
+	else:
+		box(node, Vector3(0.16, 0.03, 0.1), Vector3(0, 0.02, 0), material(Color(0.8, 0.12, 0.1)))
+		for i in 3:
+			box(node, Vector3(0.012, 0.012, 0.05), Vector3(-0.03 + 0.03 * i, 0.045, 0.02), material(Color(1, 0.85, 0.6), 1.0, 0.3))
+	# A soft ring on the floor so items read from the high camera.
+	var ring := cylinder(node, 0.28, 0.01, Vector3(0, 0.006, 0),
+		material(Color(0.9, 0.85, 0.5) if kind == VODKA else Color(1.0, 0.45, 0.2), 0.35, 0.6))
+	ring.name = "Ring"
+	items[item_id] = {"kind": kind, "node": node, "holder": NOBODY, "flight": null}
+
+
+func _animate_flights(_delta: float) -> void:
+	for item_id in items:
+		var item: Dictionary = items[item_id]
+		if item.flight != null:
+			var f: Dictionary = item.flight
+			f.t = minf(1.0, f.t + get_process_delta_time() / THROW_SECONDS)
+			item.node.position = _arc(f, f.t)
+			item.node.rotation.x += get_process_delta_time() * 14.0
+		elif item.holder == NOBODY:
+			var ring: Node3D = item.node.get_node_or_null("Ring")
+			if ring:
+				ring.scale = Vector3.ONE * (1.0 + 0.12 * sin(Time.get_ticks_msec() / 220.0))
+
+
+## Flicker the fire lights.
+func _animate_fire() -> void:
+	var t := Time.get_ticks_msec() / 1000.0
+	for pid in puddles:
+		var light: OmniLight3D = puddles[pid].get("light")
+		if light:
+			light.light_energy = 1.6 + 0.5 * sin(t * 23.0 + pid) + 0.3 * sin(t * 37.0 + pid * 2.0)
+
+
+func _arc(f: Dictionary, t: float) -> Vector3:
+	var p: Vector3 = f.from.lerp(f.to, t)
+	p.y += 4.0 * THROW_ARC_HEIGHT * t * (1.0 - t)
+	return p
+
+
+static func _flat(v: Vector3) -> Vector2:
+	return Vector2(v.x, v.z)
+
+
+func _status_of(id: int) -> Dictionary:
+	if not status.has(id):
+		status[id] = {"wet": false, "singed": false, "burning": false, "slow_until": 0, "fx": {}}
+	return status[id]
+
+
+## Show a player's state: name tag text, a tint over the character, drips or flames.
+func _show_status(id: int) -> void:
+	var p: Node3D = players.get(id)
+	if p == null or not p.alive:
+		return
+	var s := _status_of(id)
+	if s.burning:
+		p.set_status("ON FIRE!")
+		_overlay(p, material(Color(1.0, 0.4, 0.05), 0.45, 1.5))
+	elif s.wet:
+		p.set_status("WET")
+		_overlay(p, material(Color(0.4, 0.65, 1.0), 0.35, 0.3))
+	else:
+		p.set_status("SINGED" if s.singed else "")
+		_overlay(p, material(Color(0.1, 0.07, 0.05), 0.35) if s.singed else null)
+	if s.wet and not s.fx.has("drips"):
+		s.fx.drips = _drips(p)
+	if s.fx.has("drips"):
+		s.fx.drips.emitting = s.wet
+	if s.burning and not s.fx.has("flames"):
+		s.fx.flames = _flames(p, Vector3(0.22, 0.6, 0.22), 48)
+		s.fx.flames.position.y = 0.9
+		s.fx.light = _fire_light(p, Vector3(0, 1.2, 0))
+
+
+func _overlay(p: Node3D, mat: Material) -> void:
+	var mesh: GeometryInstance3D = p.model.get_node_or_null("Armature/Skeleton3D/character mesh")
+	if mesh:
+		mesh.material_overlay = mat
+
+
+func _fire_light(parent: Node3D, pos: Vector3) -> OmniLight3D:
+	var light := OmniLight3D.new()
+	light.position = pos
+	light.omni_range = 3.2
+	light.light_energy = 1.8
+	light.light_color = Color(1.0, 0.5, 0.15)
+	parent.add_child(light)
+	return light
+
+
+func _quad(size: Vector2, additive: bool) -> QuadMesh:
+	var quad := QuadMesh.new()
+	quad.size = size
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	if additive:
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	quad.material = mat
+	return quad
+
+
+func _particles(parent: Node3D, mesh: Mesh, amount: int, lifetime: float, extents: Vector3,
+		gravity: Vector3, speed: Vector2, colors: Array) -> CPUParticles3D:
+	var fx := CPUParticles3D.new()
+	fx.mesh = mesh
+	fx.amount = amount
+	fx.lifetime = lifetime
+	fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	fx.emission_box_extents = extents
+	fx.direction = Vector3.UP
+	fx.spread = 20.0
+	fx.gravity = gravity
+	fx.initial_velocity_min = speed.x
+	fx.initial_velocity_max = speed.y
+	fx.scale_amount_min = 0.7
+	fx.scale_amount_max = 1.3
+	var curve := Curve.new()
+	curve.add_point(Vector2(0.0, 0.6))
+	curve.add_point(Vector2(0.3, 1.0))
+	curve.add_point(Vector2(1.0, 0.15))
+	fx.scale_amount_curve = curve
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.45, 1.0])
+	ramp.colors = PackedColorArray(colors)
+	fx.color_ramp = ramp
+	parent.add_child(fx)
+	return fx
+
+
+func _flames(parent: Node3D, extents: Vector3, amount: int) -> CPUParticles3D:
+	if _flame_mesh == null:
+		_flame_mesh = _quad(Vector2(0.2, 0.28), true)
+	return _particles(parent, _flame_mesh, amount, 0.55, extents, Vector3(0, 3.0, 0), Vector2(0.3, 0.9),
+		[Color(1.0, 0.9, 0.45, 0.95), Color(1.0, 0.45, 0.1, 0.8), Color(0.7, 0.08, 0.0, 0.0)])
+
+
+func _drips(parent: Node3D) -> CPUParticles3D:
+	if _drop_mesh == null:
+		_drop_mesh = _quad(Vector2(0.05, 0.08), false)
+	var fx := _particles(parent, _drop_mesh, 10, 0.5, Vector3(0.22, 0.3, 0.22), Vector3(0, -7.0, 0), Vector2(0.0, 0.2),
+		[Color(0.7, 0.85, 1.0, 0.9), Color(0.6, 0.8, 1.0, 0.7), Color(0.5, 0.7, 1.0, 0.0)])
+	fx.position.y = 1.1
+	return fx
+
+
+## A one-off puff of smoke (singes, deaths, fizzled matches).
+func _smoke(parent: Node3D, pos: Vector3, amount: int) -> void:
+	var fx := _particles(parent, _quad(Vector2(0.3, 0.3), false), amount, 1.1, Vector3(0.2, 0.2, 0.2),
+		Vector3(0, 1.2, 0), Vector2(0.2, 0.6),
+		[Color(0.35, 0.33, 0.3, 0.7), Color(0.3, 0.28, 0.26, 0.45), Color(0.25, 0.25, 0.25, 0.0)])
+	fx.position = pos
+	fx.one_shot = true
+	fx.explosiveness = 0.7
+	fx.emitting = true
+	get_tree().create_timer(1.6).timeout.connect(fx.queue_free)
+
+
+# --- RPCs ------------------------------------------------------------------------------------
+
+@rpc("authority", "call_local", "reliable")
+func _spawn_item_rpc(item_id: int, kind: String, at: Vector3) -> void:
+	_add_item(item_id, kind, at)
+
+
+@rpc("authority", "call_local", "reliable")
+func _pickup_rpc(item_id: int, player_id: int) -> void:
+	var item: Dictionary = items.get(item_id, {})
+	var p: Node3D = players.get(player_id)
+	if item.is_empty() or p == null:
+		return
+	item.holder = player_id
+	held[player_id] = item_id
+	var ring: Node = item.node.get_node_or_null("Ring")
+	if ring:
+		ring.visible = false
+	item.node.reparent(p.pivot, false)
+	item.node.position = Vector3(-0.32, 0.95, 0.12)  # the right hand, roughly
+	item.node.rotation = Vector3.ZERO
+
+
+## Controlling peer -> host: throw what this player carries, from here, this way.
+@rpc("any_peer", "call_local", "reliable")
+func _throw_request_rpc(player_id: int, from: Vector3, facing: float) -> void:
+	if not multiplayer.is_server() or round_over or not playing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not GameManager.local_game and sender != player_id and sender != 0:
+		return  # online, only a player's own peer throws for them
+	if not held.has(player_id) or not is_alive(player_id):
+		return
+	var now := Time.get_ticks_msec()
+	if now - int(_last_throw_ms.get(player_id, -THROW_COOLDOWN_MS)) < THROW_COOLDOWN_MS:
+		return
+	_last_throw_ms[player_id] = now
+	# Trust the thrower's view of where they stand (it's ahead of ours) unless it's far off.
+	var ours: Vector3 = players[player_id].position
+	if _flat(from).distance_to(_flat(ours)) > 1.5:
+		from = ours
+	var dir := Vector3(sin(facing), 0.0, cos(facing))
+	var start := Vector3(from.x, THROW_FROM_HEIGHT, from.z) + dir * 0.35
+	var end := Vector3(from.x, 0.05, from.z) + dir * THROW_DISTANCE
+	_throw_rpc.rpc(held[player_id], player_id, start, end)
+
+
+@rpc("authority", "call_local", "reliable")
+func _throw_rpc(item_id: int, player_id: int, from: Vector3, to: Vector3) -> void:
+	held.erase(player_id)
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty():
+		return
+	item.holder = NOBODY
+	item.node.reparent(_items_node, false)
+	item.node.position = from
+	item.flight = {"from": from, "to": to, "t": 0.0, "host_t": 0.0, "thrower": player_id}
+
+
+@rpc("authority", "call_local", "reliable")
+func _land_rpc(item_id: int, _at: Vector3, _hit_id: int) -> void:
+	var item: Dictionary = items.get(item_id, {})
+	items.erase(item_id)
+	if not item.is_empty():
+		item.node.queue_free()
+
+
+@rpc("authority", "call_local", "reliable")
+func _fizzle_rpc(at: Vector3) -> void:
+	_smoke(_fire_node, at + Vector3(0, 0.15, 0), 8)
+
+
+@rpc("authority", "call_local", "reliable")
+## fuse > 0: it will catch fire by itself after that many seconds (sudden death), so it pulses.
+func _puddle_rpc(pid: int, at: Vector3, radius: float, fuse: float) -> void:
+	var node := Node3D.new()
+	node.name = "Puddle%d" % pid
+	node.position = at
+	_fire_node.add_child(node)
+	# Slightly different heights so overlapping puddles don't flicker through each other.
+	var mat := material(Color(0.55, 0.75, 0.95), 0.45, 0.15)
+	var disc := cylinder(node, radius, 0.01, Vector3(0, 0.006 + 0.0012 * (pid % 8), 0), mat)
+	if fuse > 0.0:
+		var pulse := create_tween().set_loops(maxi(1, int(fuse / 0.3)))
+		pulse.tween_property(mat, "albedo_color", Color(1.0, 0.5, 0.15, 0.6), 0.15)
+		pulse.tween_property(mat, "albedo_color", Color(0.55, 0.75, 0.95, 0.45), 0.15)
+	disc.scale = Vector3(0.3, 1.0, 0.3)
+	create_tween().tween_property(disc, "scale", Vector3.ONE, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	puddles[pid] = {"pos": at, "radius": radius, "fire": false, "node": node, "disc": disc}
+
+
+@rpc("authority", "call_local", "reliable")
+func _puddle_fire_rpc(pid: int) -> void:
+	var p: Dictionary = puddles.get(pid, {})
+	if p.is_empty():
+		return
+	p.fire = true
+	p.disc.material_override = material(Color(1.0, 0.45, 0.1), 0.7, 1.4)
+	p.flames = _flames(p.node, Vector3(p.radius * 0.7, 0.05, p.radius * 0.7), int(36 * p.radius))
+	p.light = _fire_light(p.node, Vector3(0, 0.8, 0))
+
+
+## A puddle dried up, or burnt out (which leaves a scorch mark for a few seconds).
+@rpc("authority", "call_local", "reliable")
+func _puddle_gone_rpc(pid: int, burnt: bool) -> void:
+	var p: Dictionary = puddles.get(pid, {})
+	puddles.erase(pid)
+	if p.is_empty():
+		return
+	var tween := create_tween()
+	if burnt:
+		p.flames.emitting = false
+		p.light.queue_free()
+		var scorch := material(Color(0.05, 0.04, 0.03), 0.6)
+		p.disc.material_override = scorch
+		tween.tween_property(scorch, "albedo_color:a", 0.0, 4.0).set_delay(1.0)
+	else:
+		tween.tween_property(p.disc, "scale", Vector3(0.05, 1.0, 0.05), 0.8)
+	tween.tween_callback(p.node.queue_free)
+
+
+@rpc("authority", "call_local", "reliable")
+func _status_rpc(id: int, state: String) -> void:
+	var s := _status_of(id)
+	match state:
+		WET:
+			s.wet = true
+		DRY:
+			s.wet = false
+		SINGED:
+			s.singed = true
+			s.slow_until = Time.get_ticks_msec() + int(SINGE_SLOW_S * 1000.0)
+			if players.has(id):
+				_smoke(players[id], Vector3(0, 1.0, 0), 14)
+		BURNING:
+			s.burning = true
+			s.wet = false
+	_show_status(id)
+
+
+@rpc("authority", "call_local", "reliable")
+func _info_rpc(text: String) -> void:
+	set_info(text)
+
+
+# --- The room ----------------------------------------------------------------------------------
+
+func build_arena() -> void:
+	_wood = material(Color(0.32, 0.18, 0.09))
+	_dark_wood = material(Color(0.2, 0.11, 0.05))
+	var floor_mat := material(Color(0.24, 0.17, 0.11))
+	var wall_mat := material(Color(0.16, 0.12, 0.1))
+	var hx := ROOM.x / 2.0
+	var hz := ROOM.y / 2.0
+	solid_box(world, Vector3(ROOM.x + 1.0, 0.2, ROOM.y + 1.0), Vector3(0, -0.1, 0), floor_mat)
+	# Floor boards: thin darker strips, purely visual.
+	for i in int(ROOM.x / 0.6):
+		box(world, Vector3(0.03, 0.005, ROOM.y), Vector3(-hx + 0.6 * i, 0.002, 0), _dark_wood)
+	# Low walls all round (the camera looks over them).
+	solid_box(world, Vector3(ROOM.x + 1.0, WALL_H, 0.5), Vector3(0, WALL_H / 2.0, -hz - 0.25), wall_mat)
+	solid_box(world, Vector3(ROOM.x + 1.0, WALL_H * 0.5, 0.5), Vector3(0, WALL_H * 0.25, hz + 0.25), wall_mat)
+	solid_box(world, Vector3(0.5, WALL_H, ROOM.y), Vector3(-hx - 0.25, WALL_H / 2.0, 0), wall_mat)
+	solid_box(world, Vector3(0.5, WALL_H, ROOM.y), Vector3(hx + 0.25, WALL_H / 2.0, 0), wall_mat)
+	# The bar along the back wall, with shelves of bottles behind it.
+	solid_box(world, Vector3(7.0, 1.05, 0.7), Vector3(0, 0.525, -hz + 0.65), _wood)
+	box(world, Vector3(7.2, 0.06, 0.8), Vector3(0, 1.08, -hz + 0.65), _dark_wood)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7  # the same shelf on every peer
+	for i in 26:
+		cylinder(world, 0.045, 0.32, Vector3(-3.4 + i * 0.27, 1.27, -hz + 0.75),
+			material(Color.from_hsv(rng.randf(), 0.5, 0.55), 0.85))
+	# Tables to dodge round (cover from throws).
+	for at in TABLES:
+		_table(at)
+	_fire_node = Node3D.new()
+	_fire_node.name = "Fire"
+	add_child(_fire_node)
+	_items_node = Node3D.new()
+	_items_node.name = "Items"
+	add_child(_items_node)
+	_lights()
+	add_camera(Vector3(0, 10.5, 8.2), Vector3(0, 0, 0.5), 50.0)
+	set_info("LAST ONE STANDING")
+
+
+func spawn_points(count: int) -> Array:
+	var corners := [Vector3(-5.2, 0, -2.4), Vector3(5.2, 0, 3.4), Vector3(5.2, 0, -2.4), Vector3(-5.2, 0, 3.4),
+		Vector3(0, 0, 3.6)]
+	return corners.slice(0, maxi(count, 1))
+
+
+func _table(at: Vector3) -> void:
+	solid_box(world, Vector3(1.1, 0.75, 1.1), at + Vector3(0, 0.375, 0), _wood)
+	box(world, Vector3(1.2, 0.05, 1.2), at + Vector3(0, 0.77, 0), _dark_wood)
+
+
+func _lights() -> void:
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-60, 25, 0)
+	sun.light_energy = 0.8
+	sun.light_color = Color(1.0, 0.85, 0.7)
+	sun.shadow_enabled = true
+	add_child(sun)
+	for at in [Vector3(-3.5, 3.2, 0), Vector3(3.5, 3.2, 0), Vector3(0, 3.2, 2.5)]:
+		var lamp := OmniLight3D.new()
+		lamp.position = at
+		lamp.omni_range = 9.0
+		lamp.light_energy = 3.0
+		lamp.light_color = Color(1.0, 0.78, 0.5)
+		add_child(lamp)

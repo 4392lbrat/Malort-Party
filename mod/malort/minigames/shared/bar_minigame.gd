@@ -1,0 +1,208 @@
+extends "res://malort/minigames/shared/malort_minigame.gd"
+## Shared base for Malort's bar minigames (Steady Pour, Slide the Glass): one station per player
+## behind a bar, one button, one attempt per round, ranked by how close each player gets.
+## The round flow, world helpers and drinking signal come from malort_minigame.gd.
+##
+## During Play the peer that controls a player (all of them in local play, your own online)
+## simulates it in update_player(), streams a live value to the others (unreliable) and submit()s
+## the attempt. The host evaluates each attempt, shows it everywhere (_show_result_rpc), and when
+## everyone is in (or time is up) scores the round with Ranking and finishes it.
+
+const Ranking = preload("res://malort/minigames/shared/ranking.gd")
+const LIVE_INTERVAL_MS := 50
+const TIME_UP_GRACE := 2.0
+
+var stations: Node3D
+
+## Test harness: id -> bool overrides the button (see debug/minigame_test.gd).
+var debug_inputs: Dictionary = {}
+
+var _station_labels: Dictionary = {}  # id -> Label3D
+var _done: Dictionary = {}  # id -> true once that player's attempt is over (every peer)
+var _results: Dictionary = {}  # host: id -> evaluated result
+var _last_button: Dictionary = {}
+var _last_stream_ms: Dictionary = {}
+
+
+func build_world() -> void:
+	build_scene()
+	stations = Node3D.new()
+	stations.name = "Stations"
+	add_child(stations)
+	for i in player_ids.size():
+		build_station(i, player_ids[i], PlayerManager.player_presences[player_ids[i]])
+
+
+func on_player_left(network_id: int) -> void:
+	var node := stations.get_node_or_null("Station%d" % network_id) if stations else null
+	if node:
+		node.queue_free()
+	if multiplayer.is_server() and playing and not round_over and _results.size() >= player_ids.size():
+		_end_round()
+
+
+# --- Virtuals for subclasses -----------------------------------------------------------------
+
+func build_scene() -> void:
+	pass
+
+
+func build_station(_index: int, _id: int, _presence) -> void:
+	pass
+
+
+## Controlling peer, every frame until the player's attempt is submitted.
+func update_player(_id: int, _pressed: bool, _delta: float) -> void:
+	pass
+
+
+## Other peers: a live value streamed by the controlling peer.
+func on_live_value(_id: int, _value) -> void:
+	pass
+
+
+## Controlling peer, when time runs out before the player finished. Returns the raw attempt.
+func force_finish(_id: int) -> Dictionary:
+	return {}
+
+
+## Host: turn a raw attempt into a result with at least "error" (lower is better), "bust" and "text".
+func evaluate_result(_id: int, _raw: Dictionary) -> Dictionary:
+	return {"error": INF, "bust": true, "text": "?"}
+
+
+## Every peer: show a result (animate, set the station text...).
+func on_result(_id: int, _result: Dictionary) -> void:
+	pass
+
+
+## Host: drinking events for a result, as [units, reason, give] arrays.
+func result_events(_id: int, _result: Dictionary) -> Array:
+	return []
+
+
+# --- Helpers for subclasses ----------------------------------------------------------------
+
+## Controlling peer: share a live value with the other peers (throttled, unreliable).
+func stream(id: int, value, force: bool = false) -> void:
+	if GameManager.local_game:
+		return
+	var now := Time.get_ticks_msec()
+	if force or now - int(_last_stream_ms.get(id, 0)) >= LIVE_INTERVAL_MS:
+		_last_stream_ms[id] = now
+		_live_rpc.rpc(id, value)
+
+
+## Controlling peer: the player's attempt is over.
+func submit(id: int, raw: Dictionary) -> void:
+	if _done.has(id):
+		return
+	_done[id] = true
+	if multiplayer.is_server():
+		_receive(id, raw, id if not GameManager.local_game else 1)
+	else:
+		_result_rpc.rpc_id(1, id, raw)
+
+
+func is_done(id: int) -> bool:
+	return _done.has(id)
+
+
+## A per-station text (name, then result) floating at pos.
+func station_label(parent: Node, id: int, presence, pos: Vector3) -> Label3D:
+	var l := label(parent, String(presence.network_name).to_upper() if presence else "?", pos, 0.003, suit_color(presence))
+	_station_labels[id] = l
+	return l
+
+
+func set_station_text(id: int, text: String) -> void:
+	var l: Label3D = _station_labels.get(id)
+	if l:
+		l.text = "%s\n%s" % [player_name(id), text]
+
+
+# --- Internals -------------------------------------------------------------------------------
+
+func update_play(delta: float) -> void:
+	for id in player_ids:
+		if not _done.has(id) and controls(id):
+			update_player(id, _button(id), delta)
+
+
+## The player's button, holding its last state while paused or unfocused (so that isn't a release).
+func _button(id: int) -> bool:
+	if debug_inputs.has(id):
+		return debug_inputs[id]
+	var presence = PlayerManager.player_presences.get(id)
+	if input_blocked(presence):
+		return _last_button.get(id, false)
+	var pressed := DynamicInput.is_action_pressed(presence.device_id, "action_1")
+	_last_button[id] = pressed
+	return pressed
+
+
+func on_time_up() -> void:
+	_time_up_rpc.rpc()
+	await get_tree().create_timer(TIME_UP_GRACE).timeout
+	_end_round()
+
+
+func _receive(id: int, raw: Dictionary, sender: int) -> void:
+	if round_over or _results.has(id) or not id in player_ids:
+		return
+	if not GameManager.local_game and sender != id:
+		return  # online, players only submit for themselves
+	var result := evaluate_result(id, raw)
+	_results[id] = result
+	_show_result_rpc.rpc(id, result)
+	if _results.size() >= player_ids.size():
+		_end_round()
+
+
+func _end_round() -> void:
+	if round_over:
+		return
+	for id in player_ids:
+		if not _results.has(id):
+			_results[id] = {"error": INF, "bust": true, "text": "TOO SLOW"}
+			_show_result_rpc.rpc(id, _results[id])
+	for id in _results:
+		for ev in result_events(id, _results[id]):
+			malort_event.emit(id, ev[0], ev[1], ev[2])
+	finish_round(Ranking.score(_results))
+
+
+func on_points(points: Dictionary) -> void:
+	for id in points:
+		var l: Label3D = _station_labels.get(id)
+		if l:
+			l.text += "\n+%d" % points[id]
+
+
+# --- RPCs ------------------------------------------------------------------------------------
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _live_rpc(id: int, value) -> void:
+	if multiplayer.get_remote_sender_id() == id and not _done.has(id):
+		on_live_value(id, value)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _result_rpc(id: int, raw: Dictionary) -> void:
+	if multiplayer.is_server():
+		_receive(id, raw, multiplayer.get_remote_sender_id())
+
+
+@rpc("authority", "call_local", "reliable")
+func _show_result_rpc(id: int, result: Dictionary) -> void:
+	_done[id] = true
+	set_station_text(id, result.get("text", ""))
+	on_result(id, result)
+
+
+@rpc("authority", "call_local", "reliable")
+func _time_up_rpc() -> void:
+	for id in player_ids:
+		if not _done.has(id) and controls(id):
+			submit(id, force_finish(id))
+	playing = false

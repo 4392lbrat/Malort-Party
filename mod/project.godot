@@ -1,0 +1,9 @@
+; Malort-Party mod project. Exported with --export-pack to build/malort.pck.
+; Only our own files live here; game resources come from the game's main pack at runtime.
+
+config_version=5
+
+[application]
+
+config/name="Malort Party Mod"
+config/features=PackedStringArray("4.5")
