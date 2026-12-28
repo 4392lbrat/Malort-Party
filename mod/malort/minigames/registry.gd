@@ -10,13 +10,13 @@ extends RefCounted
 const MINIGAMES: Dictionary = {
 	"SteadyPour": {
 		"icon": "res://malort/minigames/steady_pour/icon.png",
-		"brief": "Hold to pour, let go to stop. One pour per round.\n\nStop closest to the red line without spilling.\nThe tap speeds up the longer you hold, and keeps dripping for a moment after you let go.",
+		"brief": "Hold to pour, let go to stop. One pour per round.\n\nFill your glass closest to the percentage shown, without spilling. There is no line, and the foam doesn't count.\nThe tap speeds up the longer you hold, and keeps dripping for a moment after you let go.",
 		"controls": [["POUR (HOLD)", 0, 17]],
 	},
 	"SlideTheGlass": {
 		"icon": "res://malort/minigames/slide_the_glass/icon.png",
-		"brief": "Hold to swing the power meter, let go to slide your glass down the bar.\n\nStop closest to the far edge without going over.\nWet bars slide farther, sticky bars stop short.",
-		"controls": [["CHARGE (HOLD), RELEASE TO SLIDE", 0, 17]],
+		"brief": "Hold to wind up, let go to slide your glass down the bar.\n\nThe further the arm goes back, the harder the throw. Shaking means nearly full. Hold too long and you let go anyway.\nStop closest to the far edge without going over.\nWet bars slide farther, sticky bars stop short.",
+		"controls": [["WIND UP (HOLD), RELEASE TO SLIDE", 0, 17]],
 	},
 	"Firewater": {
 		"icon": "res://malort/minigames/firewater/icon.png",

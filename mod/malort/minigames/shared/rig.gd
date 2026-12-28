@@ -5,6 +5,7 @@ extends Node
 ##   action()     a one-shot borrowed from the game's other minigames (flinch, death)
 ##   reach()      put a hand on something (IK: SkeletonIK3D, as the game's own minigames do)
 ##   throw(), cheer(), facepalm(), hands_up(), shake_head(), lean(): moves built from the above
+##   nudge() / pose()  extra bone rotations on top, eased or set every frame
 ##
 ## Skeleton space on this character: +X forward, +Y up, +Z the character's right; about 4.4 units
 ## tall with the hips at the origin. Arms are short: a hand reaches ~0.5 m from the shoulder.
@@ -302,6 +303,14 @@ func nudge(bone_name: String, degrees: Vector3, seconds: float = 0.2) -> void:
 	tween.tween_method(_set_nudge.bind(bone), _nudge.offsets.get(bone, Vector3.ZERO), degrees * (PI / 180.0),
 		maxf(seconds, 0.01)).set_trans(Tween.TRANS_SINE)
 	_nudge_tweens[bone] = tween
+
+
+## Set a bone's extra rotation (degrees, in its own axes) right now: for poses driven every frame.
+func pose(bone_name: String, degrees: Vector3) -> void:
+	var bone := skeleton.find_bone(bone_name)
+	if bone >= 0:
+		_kill_nudge(bone)
+		_nudge.offsets[bone] = degrees * (PI / 180.0)
 
 
 func _set_nudge(value: Vector3, bone: int) -> void:

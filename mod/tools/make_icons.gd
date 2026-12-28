@@ -38,10 +38,15 @@ func _steady_pour() -> Image:
 	img.fill_rect(Rect2i(40, 28, 120, 26), INK)  # tap arm
 	img.fill_rect(Rect2i(134, 28, 26, 58), INK)  # spout
 	img.fill_rect(Rect2i(56, 8, 18, 30), INK)  # handle
-	img.fill_rect(Rect2i(142, 96, 10, 54), INK)  # stream
+	img.fill_rect(Rect2i(142, 96, 10, 30), INK)  # stream
 	_glass(img, 147, 112, 236, 54, 42, 0.62, 9)
-	img.fill_rect(Rect2i(76, 150, 40, 8), INK)  # the line, marked outside the glass
-	img.fill_rect(Rect2i(178, 150, 40, 8), INK)
+	# A head of foam on the beer: a band with a lumpy top, a thin gap below it.
+	img.fill_rect(Rect2i(105, 134, 85, 19), INK)
+	for cx in [114, 132, 150, 168, 184]:
+		for y in range(118, 140):
+			for x in range(cx - 13, cx + 14):
+				if Vector2(x - cx, y - 134).length() <= 12.5 and x > 101 and x < 194:
+					img.set_pixel(x, y, INK)
 	return img
 
 
