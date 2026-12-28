@@ -56,12 +56,12 @@ A loose full copy (`overrides/`) is only needed for autoloads, and only `globals
 
 | File | Role |
 |---|---|
-| `rules.gd` | Pure rule logic, intensity tables (`SIPS`), `describe()` for the rules screen |
+| `rules.gd` | Pure rule logic, intensity tables (`SIPS`), rule texts: `describe()` for F7, `briefing()` for the briefing page |
 | `tally.gd` | Pure session drink tracker ("the tab"), keyed by a stable player key (SteamID online, device locally) |
-| `minigame_rules.gd` | Minigame-specific rules: `TEXTS` for the rules panel, and host-side hooks that call `director.record_event(id, units, reason, give)` |
-| `director.gd` | Node at `/root/Malort/Drinking`. Hooks, tallies, the score-screen gate, give turns, the rules panel and RPCs |
-| `overlay.gd` | Drinking-break screen (CanvasLayer 98, the game's `whitrabt.ttf`). Renders a state dict: callouts, give picker, tab |
-| `rules_panel.gd` | Rules list (CanvasLayer 97). Shown automatically beside the ready-up screen, and anywhere with **F7** |
+| `minigame_rules.gd` | Minigame-specific rules: `TEXTS` for the rules texts, and host-side hooks that call `director.record_event(id, units, reason, give)` |
+| `director.gd` | Node at `/root/Malort/Drinking`. Hooks, tallies, the score-screen gate, give turns, the briefing page text and RPCs |
+| `overlay.gd` | Drinking-break screen. Renders a state dict (callouts, give picker, tab) as a Control inside the intermission viewport, so it lands on the game's CRT with the briefing and score screens. Falls back to CanvasLayer 98 if that viewport is missing |
+| `rules_panel.gd` | The **F7** rules reference (CanvasLayer 97), anywhere. The upcoming minigame's rules are a DRINKING page of the briefing (`patches/briefing_screen.gd`) |
 
 `rules.gd`, `tally.gd` and the bookkeeping in `minigame_rules.gd` are covered by `mod/tests/test_rules.gd`.
 
@@ -72,7 +72,7 @@ The generic rules (values for `normal`; see `SIPS` for the others) are listed in
 - wipeout (replaces the other rules)
 - session loser finishes their drink
 
-Minigame-specific events are worth `SIPS[intensity].event` per unit, drunk or given. The rules panel lists them beside the ready-up screen. There is deliberately no cap.
+Minigame-specific events are worth `SIPS[intensity].event` per unit, drunk or given. The briefing's DRINKING page lists them. There is deliberately no cap.
 
 How the minigame hooks work, on the host:
 - The director makes one `MinigameRules` per minigame and forwards every node added while it is active.
@@ -86,7 +86,7 @@ The drinking break runs on the host, gated on `screen_score.score_screen_finishe
 2. **Give turns**, one per giver (15 s each). The giver picks targets with left/right and gives with READY (local, per device) or CONFIRM (online). An online giver's client sends `_give_input_rpc` to the host, which checks the sender. Unassigned sips go to the highlighted player when time runs out. The default target is whoever drinks most this game.
 3. **The tab**: running totals, plus this game's delta and finished drinks, for 6 s.
 
-Every `_show_rpc` carries the full display state, so clients hold no drinking state. Only `_config_rpc(intensity)` is sent at session start and to late joiners, for the rules panel. Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**. Verified locally by `--malort-e2e`, and online (ENet, one PC) by `scripts/net-test.ps1`, including a client's give turn.
+Every `_show_rpc` carries the full display state, so clients hold no drinking state. Only `_config_rpc(intensity)` is sent at session start and to late joiners, for the briefing's DRINKING page. Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**. Verified locally by `--malort-e2e`, and online (ENet, one PC) by `scripts/net-test.ps1`, including a client's give turn.
 
 ## Rules for mod code
 

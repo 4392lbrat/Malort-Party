@@ -22,6 +22,8 @@ var _results: Array = []  # {game, round, id, result}
 var _points: Array = []  # {game, round, points}
 var _callouts: Array = []
 var _shots: Array = []
+var _drink_shots: Dictionary = {}  # kind of drinking-break screen -> already screenshotted
+var _paging := false  # screenshotting the briefing's later pages (the controls box is hidden meanwhile)
 var _play_started_ms: int = 0
 var _round_seen: Dictionary = {}
 var _start_ms: int
@@ -133,17 +135,38 @@ func _auto_ready() -> void:
 	if not (is_instance_valid(_controller) and _controller.is_node_ready()):
 		return
 	var briefing = _controller.intermission_manager.screen_briefing
+	if _paging:
+		return
 	if briefing.brief_controls_container.visible and not briefing.all_ready:
 		var now := Time.get_ticks_msec()
 		if _briefing_seen_ms == 0:
 			_briefing_seen_ms = now
-			_screenshot("briefing_%d" % _shots.size(), 1.5)
-		elif now - _briefing_seen_ms > 3000:
+			var shot := "briefing_%d" % _shots.size()
+			_screenshot(shot, 1.5)
+			_briefing_pages(briefing, shot)
+		elif now - _briefing_seen_ms > 4500:
 			for id in PLAYERS:
 				briefing.set_ready_rpc(id, true)
 			_briefing_seen_ms = 0
 	else:
 		_briefing_seen_ms = 0
+
+
+## The briefing's later pages (how to play, and anything after it), one screenshot each.
+func _briefing_pages(briefing, name: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	_paging = true
+	await get_tree().create_timer(1.7).timeout
+	for page in range(1, briefing.active_num_of_total_pages):
+		briefing.page_right_pressed()
+		await get_tree().create_timer(0.4).timeout
+		var path := "user://malort_shot_%s_p%d.png" % [name, page + 1]
+		get_viewport().get_texture().get_image().save_png(path)
+		_shots.append(ProjectSettings.globalize_path(path))
+	while briefing.active_page_index > 0:
+		briefing.page_left_pressed()
+	_paging = false
 
 
 ## ALICE: aim for perfect. BOB: hold forever in Steady Pour (spill); in Slide the Glass, never press
@@ -219,6 +242,12 @@ func _give_all() -> void:
 
 
 func _on_drinking_state(state: Dictionary) -> void:
+	var kind := "tab" if state.has("tally") else ("give" if state.has("give") else "callout")
+	if not _drink_shots.has(kind):
+		_drink_shots[kind] = true
+		_screenshot("drinks_%s" % kind, 0.5)
+		if kind == "tab":
+			_stress_shot()
 	if state.has("give") or state.has("tally"):
 		if state.get("title", "") == "LAST CALL" and state.has("tally"):
 			await get_tree().create_timer(8.0).timeout
@@ -299,3 +328,26 @@ func _finish(outcome: String) -> void:
 	f.close()
 	_note("DONE %s passed=%s" % [outcome, passed])
 	get_tree().quit.call_deferred()
+
+
+## The drinking screen at its fullest: four players with long names, long reasons and a give turn.
+func _stress_shot() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await get_tree().create_timer(1.0).timeout
+	var reasons := "spilled x2, blank round, glass off the end, last place"
+	get_parent().drinking._overlay.show_state({
+		"title": "LAST CALL",
+		"lines": [
+			{"name": "XX_PARTYMONSTER_9000_XX", "action": "FINISH YOUR DRINK", "reasons": reasons, "big": true},
+			{"name": "BOB", "action": "DRINK 5, GIVE 2", "reasons": "perfect pour, spilled", "big": false},
+			{"name": "CAROLINE", "action": "DRINK 2", "reasons": "last place", "big": false},
+			{"name": "ALICE", "action": "GIVE 4", "reasons": "perfect pour x2, winner", "big": false},
+		],
+		"give": {"giver": "ALICE", "remaining": 3, "targets": ["XX_PARTYMONSTER_9000_XX", "BOB", "CAROLINE"], "index": 1,
+			"seconds": 12, "hint": "LEFT/RIGHT choose  -  READY gives a sip"},
+	})
+	await get_tree().create_timer(0.3).timeout
+	var path := "user://malort_shot_drinks_stress.png"
+	get_viewport().get_texture().get_image().save_png(path)
+	_shots.append(ProjectSettings.globalize_path(path))

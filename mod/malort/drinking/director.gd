@@ -24,7 +24,7 @@ signal give_turn_started(giver_id: int)
 
 var intensity: String = "normal"  # host's setting
 
-var _overlay: CanvasLayer
+var _overlay: Node  # overlay.gd, drawn on the intermission CRT once a session starts
 var _rules_panel: CanvasLayer
 var _reference_open: bool = false
 var _session_intensity: String = ""  # host's setting as known on this peer ("" = no session)
@@ -63,6 +63,13 @@ func tally_rows() -> Array:
 	return Tally.rows(_tally)
 
 
+## The briefing's DRINKING page for a minigame ("" = no page: no session yet, or drinking is off).
+func briefing_text(minigame_id: int) -> String:
+	if _session_intensity == "":
+		return ""
+	return Rules.briefing(_session_intensity, MinigameRules.texts(str(Globals.MinigameIdentifier.find_key(minigame_id))))
+
+
 ## F7: full rules reference (works anywhere, including the main menu).
 func toggle_reference() -> void:
 	_reference_open = not _reference_open
@@ -95,6 +102,7 @@ func _attach_controller(ctrl: Node) -> void:
 	_keys.clear()
 	_give.clear()
 	_overlay.hide_state()
+	_overlay.mount(_crt_viewport(ctrl))
 	ctrl.tree_exited.connect(_on_controller_exited.bind(ctrl), CONNECT_ONE_SHOT)
 	if not multiplayer.is_server():
 		return
@@ -290,7 +298,6 @@ func _process(_delta: float) -> void:
 		var action := _read_online_picker_input()
 		if action != "":
 			_give_input_rpc.rpc_id(1, action)
-	_update_briefing_rules()
 
 
 func _read_online_picker_input() -> String:
@@ -303,24 +310,17 @@ func _read_online_picker_input() -> String:
 	return ""
 
 
-# --- Rules panel beside the briefing screen (every peer) -----------------------------
-
-func _update_briefing_rules() -> void:
-	if _reference_open:
-		return
-	var show := false
-	if _session_intensity != "" and is_instance_valid(_controller) and _controller.is_node_ready():
-		var briefing = _controller.intermission_manager.screen_briefing
-		show = briefing.brief_controls_container.visible
-	if show and not _rules_panel.visible:
-		var id: int = _controller.session_next_minigame_identifier
-		_rules_panel.show_rules("DRINKING: %s" % _session_intensity.to_upper(),
-			Rules.describe(_session_intensity, MinigameRules.texts(str(Globals.MinigameIdentifier.find_key(id))), true), true)
-	elif not show and _rules_panel.visible:
-		_rules_panel.hide_rules()
-
-
 # --- Helpers -------------------------------------------------------------------
+
+## The viewport the intermission draws its screens into (shown on the game's CRT monitor), or null.
+func _crt_viewport(ctrl: Node) -> Viewport:
+	var im = ctrl.get("intermission_manager")
+	if im == null or not is_instance_valid(im.screen_briefing):
+		push_warning("[Malort] no intermission viewport; drinking screen falls back to an overlay")
+		return null
+	var viewport: Viewport = im.screen_briefing.get_viewport()
+	return viewport if viewport is SubViewport else null
+
 
 func _format_lines(results: Dictionary) -> Array:
 	var lines: Array = []
@@ -335,8 +335,10 @@ func _format_lines(results: Dictionary) -> Array:
 			parts.append("GIVE %d" % e.gives)
 		if parts.is_empty():
 			continue
+		var reasons := Rules.summarize_reasons(e.reasons)
 		lines.append({
-			"text": "%s  %s  (%s)" % [_player_name(id), ", ".join(parts), ", ".join(e.reasons)],
+			"name": _player_name(id), "action": ", ".join(parts), "reasons": reasons,
+			"text": "%s  %s  (%s)" % [_player_name(id), ", ".join(parts), reasons],
 			"big": e.finish,
 		})
 	return lines
@@ -369,6 +371,10 @@ func _stable_key(id: int) -> String:
 @rpc("authority", "call_local", "reliable")
 func _config_rpc(host_intensity: String) -> void:
 	_session_intensity = host_intensity
+	if is_instance_valid(_controller) and _controller.is_node_ready():  # a briefing may already be up
+		var briefing = _controller.intermission_manager.screen_briefing
+		if briefing.has_method("add_drinking_page"):
+			briefing.add_drinking_page()
 
 
 @rpc("authority", "call_local", "reliable")

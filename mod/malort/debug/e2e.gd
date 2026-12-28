@@ -50,7 +50,7 @@ func _process(_delta: float) -> void:
 		if _briefing_seen_ms == 0:
 			_briefing_seen_ms = now
 		elif now - _briefing_seen_ms > 3000:
-			_rules_panel_seen = _rules_panel_seen or get_parent().drinking._rules_panel.visible
+			_rules_page_seen = _rules_page_seen or briefing.has_drinking_page()
 			for id in PLAYERS:
 				briefing.set_ready_rpc(id, true)
 			_note("all players readied (state=%s)" % _controller.state_machine.current_state.name)
@@ -151,7 +151,7 @@ func _fire_wrong_way_events(mg: Node) -> void:
 
 
 var _give_states: int = 0
-var _rules_panel_seen: bool = false
+var _rules_page_seen: bool = false
 
 
 func _on_state_shown(state: Dictionary) -> void:
@@ -189,7 +189,7 @@ func _finish(outcome: String) -> void:
 		"wipeout_detected": "nobody scored" in all_text,
 		"session_loser_finishes": "FINISH YOUR DRINK" in all_text,
 		"give_picker_shown": _give_states > 0,
-		"rules_panel_shown_at_briefing": _rules_panel_seen,
+		"rules_page_on_briefing": _rules_page_seen,
 		"minigame_rules_hooked": _callouts.size() > 0 and "shredded" in str(_callouts[0]) and "first to the top" in str(_callouts[0]),
 		# BOB: shredded 1 + blank 1 + last 2 + ALICE's 3 gives (winner 2 + first to the top 1).
 		"tab_bob_7_sips_1_finish": tab.has("BOB") and tab.BOB.sips == 7 and tab.BOB.finishes == 1,
