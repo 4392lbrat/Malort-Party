@@ -12,7 +12,19 @@ const Ranking = preload("res://malort/minigames/shared/ranking.gd")
 const LIVE_INTERVAL_MS := 50
 const TIME_UP_GRACE := 2.0
 
+const SND_DING := "res://audio/sfx/airplane ding.ogg"
+const SND_BUZZ := "res://minigames/burn_recycle/audio/error.ogg"
+const SND_APPLAUSE := "res://malort/audio/applause.ogg"
+const SND_CROWD := "res://malort/audio/bar_crowd_loop.ogg"
+
+## Reactions (react()).
+const PERFECT_REACTION := "perfect"
+const BUST_REACTION := "bust"
+const MISS_REACTION := "miss"  # never played, or far off
+const OK_REACTION := "ok"
+
 var stations: Node3D
+var rigs: Dictionary = {}  # id -> the bartender's rig.gd
 
 ## Test harness: id -> bool overrides the button (see debug/minigame_test.gd).
 var debug_inputs: Dictionary = {}
@@ -25,6 +37,7 @@ var _last_stream_ms: Dictionary = {}
 
 
 func build_world() -> void:
+	ambience_sound = SND_CROWD
 	build_scene()
 	stations = Node3D.new()
 	stations.name = "Stations"
@@ -106,6 +119,35 @@ func submit(id: int, raw: Dictionary) -> void:
 
 func is_done(id: int) -> bool:
 	return _done.has(id)
+
+
+## The player's character behind the bar. Its rig goes in rigs[id].
+func bartender(parent: Node, id: int, presence, pos: Vector3, yaw_degrees: float = 0.0) -> Node3D:
+	var model := character(parent, presence, pos, yaw_degrees)
+	rigs[id] = rig_of(model)
+	return model
+
+
+## Every peer: the bartender reacts to how the attempt went (a *_REACTION), after `delay` seconds.
+func react(id: int, reaction: String, delay: float = 0.0) -> void:
+	if delay > 0.0:
+		get_tree().create_timer(delay).timeout.connect(react.bind(id, reaction, 0.0))
+		return
+	var rig: Node = rigs.get(id)
+	if not is_instance_valid(rig):
+		return
+	match reaction:
+		PERFECT_REACTION:
+			rig.cheer()
+			sfx(SND_DING, null, -4.0)
+			sfx(SND_APPLAUSE, null, -8.0)
+		BUST_REACTION:
+			rig.facepalm()
+		MISS_REACTION:
+			rig.shake_head()
+			sfx(SND_BUZZ, null, -10.0)
+		_:
+			rig.shake_head(0.6, 12.0)
 
 
 ## A per-station text (name, then result) floating at pos.

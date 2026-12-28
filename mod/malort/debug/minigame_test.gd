@@ -104,6 +104,8 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_play_started_ms = Time.get_ticks_msec()
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
 		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
+		if mg.name == "SlideTheGlass":  # ALICE mid-charge: leaning over, hand on the glass
+			_screenshot("%s_r%d_charge" % [mg.name, mg.round_number], 0.85)
 	elif state_name == &"Finish":
 		if not ("_station_labels" in mg):  # bar games only
 			return

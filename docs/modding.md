@@ -97,4 +97,4 @@ Every `_show_rpc` carries the full display state, so clients hold no drinking st
 1. ~~Loader proof of concept~~: done. ~~Online over ENet on one PC~~: done (`scripts/net-test.ps1`). Next, a Steam session on two machines.
 2. ~~Drinking layer v1~~, ~~tracker, give turns, rules screen~~, ~~minigame-specific rules~~: done. Next, playtest each minigame's hooks in real play (only Wrong Way's are tested).
 3. ~~First new minigames~~: Steady Pour and Slide the Glass (see minigame-framework.md). Next, playtest with real controllers and online, and tune the difficulty numbers.
-4. More minigames: Firewater (arena, vodka and matches) is playable. A new game subclasses `bar_minigame.gd` or `arena_minigame.gd`, or `malort_minigame.gd` for anything else.
+4. More minigames: Firewater (arena, vodka and matches) is playable. ~~Sound and animation for all three~~: done. A new game subclasses `bar_minigame.gd` or `arena_minigame.gd`, or `malort_minigame.gd` for anything else.

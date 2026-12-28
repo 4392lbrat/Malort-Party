@@ -65,6 +65,23 @@ const WET := "wet"
 const SINGED := "singed"
 const BURNING := "burning"
 
+const SND_CROWD := AUDIO + "bar_crowd_loop.ogg"
+const SND_PICKUP_BOTTLE := [AUDIO + "bottle_pickup_1.ogg", AUDIO + "bottle_pickup_2.ogg"]
+const SND_PICKUP_MATCHES := "res://audio/sfx/manufacture_gun_pickup_module.ogg"
+const SND_THROW := "res://minigames/junk_platform/audio/junk platform throw debris.ogg"
+const SND_STRIKE := AUDIO + "match_strike.ogg"
+const SND_SMASH := AUDIO + "bottle_smash.ogg"
+const SND_SPLASH := [AUDIO + "splash_1.ogg", AUDIO + "splash_2.ogg", AUDIO + "splash_3.ogg"]
+const SND_IGNITE := AUDIO + "fire_ignite.ogg"
+const SND_FIRE := AUDIO + "fire_loop.ogg"
+const SND_CRACKLE := AUDIO + "crackle.ogg"
+const SND_SCREAM := ["res://audio/unique/kato/kato scream1.ogg", "res://audio/unique/kato/kato scream2.ogg",
+	"res://audio/unique/kato/kato scream3.ogg", "res://audio/unique/kato/kato scream4.ogg"]
+const SND_ALARM := "res://minigames/junk_platform/audio/junk platform indicator alarm.ogg"
+## A carried item hangs from the right fist (rig.hand(), whose +Y runs along the fingers), neck up.
+const HELD_POSITION := Vector3(0, 0.9, 0)
+const HELD_ROTATION := Vector3(PI, 0, 0)
+
 var _wood: StandardMaterial3D
 var _dark_wood: StandardMaterial3D
 var _items_node: Node3D
@@ -98,6 +115,8 @@ var _sudden_next: float = 0.0  # host
 func _ready() -> void:
 	play_seconds = 90.0
 	results_seconds = 4.0
+	ambience_sound = SND_CROWD
+	ambience_db = -20.0
 	super._ready()
 
 
@@ -126,6 +145,8 @@ func update_play(delta: float) -> void:
 			_throw_request_rpc.rpc_id(1, id, p.position, p.net_facing)
 	_animate_flights(delta)
 	_animate_fire()
+	for id in players:  # a singed player limps while slowed
+		players[id].run_anim = "run_hurt" if Time.get_ticks_msec() < int(_status_of(id).slow_until) else ArenaPlayer.RUN_ANIM
 	if multiplayer.is_server() and not round_over:
 		_host_pickups()
 		_host_flights()
@@ -163,7 +184,7 @@ func on_time_up() -> void:
 		return
 	_sudden_death = true
 	_sudden_end_ms = Time.get_ticks_msec() + int(SUDDEN_DEATH_S * 1000.0)
-	_info_rpc.rpc("SUDDEN DEATH")
+	_sudden_death_rpc.rpc()
 
 
 func on_killed(id: int, killer_id: int, cause: String) -> void:
@@ -196,6 +217,7 @@ func on_death_shown(id: int, _cause: String) -> void:
 			if is_instance_valid(s.fx.flames):
 				s.fx.flames.emitting = false
 				s.fx.light.visible = false)
+		stop_sound(s.fx.get("sound"), 1.0)
 	_smoke(p, Vector3(0, 0.5, 0), 24)
 
 
@@ -346,6 +368,7 @@ func _drop_held(id: int) -> void:
 	item.node.reparent(_items_node, false)
 	item.node.position = Vector3(at.x, 0.0, at.z)
 	item.node.rotation = Vector3.ZERO
+	item.node.scale = Vector3.ONE
 
 
 # --- Fire (host) -----------------------------------------------------------------------------
@@ -644,9 +667,11 @@ func _pickup_rpc(item_id: int, player_id: int) -> void:
 	var ring: Node = item.node.get_node_or_null("Ring")
 	if ring:
 		ring.visible = false
-	item.node.reparent(p.pivot, false)
-	item.node.position = Vector3(-0.32, 0.95, 0.12)  # the right hand, roughly
-	item.node.rotation = Vector3.ZERO
+	item.node.reparent(p.rig.hand("R"), false)
+	item.node.position = HELD_POSITION
+	item.node.rotation = HELD_ROTATION
+	item.node.scale = Vector3.ONE / CHARACTER_SCALE  # the hand is scaled with the character
+	sfx(SND_PICKUP_BOTTLE if item.kind == VODKA else SND_PICKUP_MATCHES, p, -6.0)
 
 
 ## Controlling peer -> host: throw what this player carries, from here, this way.
@@ -682,20 +707,33 @@ func _throw_rpc(item_id: int, player_id: int, from: Vector3, to: Vector3) -> voi
 	item.holder = NOBODY
 	item.node.reparent(_items_node, false)
 	item.node.position = from
+	item.node.rotation = Vector3.ZERO
+	item.node.scale = Vector3.ONE
 	item.flight = {"from": from, "to": to, "t": 0.0, "host_t": 0.0, "thrower": player_id}
+	var p: Node3D = players.get(player_id)
+	if p:
+		p.rig.throw()
+		sfx(SND_THROW, p, -4.0)
+		if item.kind == MATCHES:
+			sfx(SND_STRIKE, p, -4.0)
 
 
 @rpc("authority", "call_local", "reliable")
-func _land_rpc(item_id: int, _at: Vector3, _hit_id: int) -> void:
+func _land_rpc(item_id: int, at: Vector3, _hit_id: int) -> void:
 	var item: Dictionary = items.get(item_id, {})
 	items.erase(item_id)
-	if not item.is_empty():
-		item.node.queue_free()
+	if item.is_empty():
+		return
+	if item.kind == VODKA:
+		sfx(SND_SMASH, at, -2.0)
+		sfx(SND_SPLASH, at, -8.0)
+	item.node.queue_free()
 
 
 @rpc("authority", "call_local", "reliable")
 func _fizzle_rpc(at: Vector3) -> void:
 	_smoke(_fire_node, at + Vector3(0, 0.15, 0), 8)
+	sfx(SND_CRACKLE, at, -12.0, 1.4)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -726,6 +764,8 @@ func _puddle_fire_rpc(pid: int) -> void:
 	p.disc.material_override = material(Color(1.0, 0.45, 0.1), 0.7, 1.4)
 	p.flames = _flames(p.node, Vector3(p.radius * 0.7, 0.05, p.radius * 0.7), int(36 * p.radius))
 	p.light = _fire_light(p.node, Vector3(0, 0.8, 0))
+	sfx(SND_IGNITE, p.node, -4.0)
+	p.sound = sfx_loop(SND_FIRE, p.node, -10.0, randf_range(0.9, 1.1))
 
 
 ## A puddle dried up, or burnt out (which leaves a scorch mark for a few seconds).
@@ -739,6 +779,7 @@ func _puddle_gone_rpc(pid: int, burnt: bool) -> void:
 	if burnt:
 		p.flames.emitting = false
 		p.light.queue_free()
+		stop_sound(p.get("sound"), 0.8)
 		var scorch := material(Color(0.05, 0.04, 0.03), 0.6)
 		p.disc.material_override = scorch
 		tween.tween_property(scorch, "albedo_color:a", 0.0, 4.0).set_delay(1.0)
@@ -750,25 +791,36 @@ func _puddle_gone_rpc(pid: int, burnt: bool) -> void:
 @rpc("authority", "call_local", "reliable")
 func _status_rpc(id: int, state: String) -> void:
 	var s := _status_of(id)
+	var p: Node3D = players.get(id)
 	match state:
 		WET:
 			s.wet = true
+			if p:
+				sfx(SND_SPLASH, p, -6.0)
 		DRY:
 			s.wet = false
 		SINGED:
 			s.singed = true
 			s.slow_until = Time.get_ticks_msec() + int(SINGE_SLOW_S * 1000.0)
-			if players.has(id):
-				_smoke(players[id], Vector3(0, 1.0, 0), 14)
+			if p:
+				_smoke(p, Vector3(0, 1.0, 0), 14)
+				sfx(SND_CRACKLE, p, -2.0)
+				p.rig.action("flinch", 1.0, 0.06, 0.35)
 		BURNING:
 			s.burning = true
 			s.wet = false
+			if p and p.alive:
+				sfx(SND_IGNITE, p, -2.0)
+				sfx(SND_SCREAM, p, -3.0)
+				s.fx.sound = sfx_loop(SND_FIRE, p, -6.0, 1.15)
+				p.rig.hands_up()  # flailing, until they drop
 	_show_status(id)
 
 
 @rpc("authority", "call_local", "reliable")
-func _info_rpc(text: String) -> void:
-	set_info(text)
+func _sudden_death_rpc() -> void:
+	set_info("SUDDEN DEATH")
+	sfx(SND_ALARM, null, -6.0)
 
 
 # --- The room ----------------------------------------------------------------------------------

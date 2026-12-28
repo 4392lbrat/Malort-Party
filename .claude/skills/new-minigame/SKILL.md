@@ -31,6 +31,7 @@ How the minigame framework works: docs/minigame-framework.md. Use `steady_pour` 
   - `arena_minigame.gd`: run around, last one standing. Implement `build_arena`, `spawn_points`, `speed_factor`, `on_killed`, `on_survivor`, `on_death_shown`. The host calls `kill(id, killer, cause)`.
   - `malort_minigame.gd`: anything else. Implement `build_world`, `make_round_params`, `on_round_params`, `on_play_started`, `update_play`, `on_time_up`, and end the round with `finish_round(points)`.
 - Set `play_seconds` and `results_seconds` in `_ready()` before `super._ready()`.
+- Sound and animation: play them in the handlers every peer already runs, never through new RPCs. Use `sfx()`/`sfx_loop()`, `ambience_sound` and the character's rig (`rig_of(model)`). A new CC0 sound file needs a row in `mod/malort/audio/CREDITS.md`.
 
 ## 3. Rules that keep online play working
 

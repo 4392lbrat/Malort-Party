@@ -12,6 +12,13 @@ const IDLE_ANIM := "standing idle"
 const BLEND := 0.15
 const REMOTE_SMOOTHING := 18.0
 const RUN_ANIM_SPEED := 4.2  # the running cycle matches about this ground speed (m/s)
+const STEP_SECONDS := 0.4  # between footsteps at full speed (the cycle is 0.8 s, two steps)
+const SND_STEPS := ["res://audio/sfx/footstep_floor1.ogg", "res://audio/sfx/footstep_floor2.ogg",
+	"res://audio/sfx/footstep_floor3.ogg", "res://audio/sfx/footstep_floor4.ogg",
+	"res://audio/sfx/footstep_floor5.ogg", "res://audio/sfx/footstep_floor6.ogg"]
+const SND_DEATH := ["res://audio/unique/dvd roomba/dvd roomba player death1.ogg",
+	"res://audio/unique/dvd roomba/dvd roomba player death2.ogg"]
+const SND_FALL := "res://audio/sfx/manufacture_gun_corpse_falling_over.ogg"
 
 var id: int = 0
 var arena: Node  # the arena minigame
@@ -20,7 +27,10 @@ var active: bool = false  # may move (set by the arena at play start)
 var alive: bool = true
 var model: Node3D
 var pivot: Node3D  # rotates to face the movement direction
-var anim: AnimationPlayer
+var rig: Node  # rig.gd: animations, hands
+var run_anim: String = RUN_ANIM  # the arena may swap it (an injured run)
+
+var _step_left: float = 0.0
 
 ## Synced from the authority to everyone else.
 var net_position: Vector3
@@ -54,7 +64,7 @@ func setup(arena_minigame: Node, player_id: int, presence, at: Vector3, facing: 
 	pivot.rotation.y = facing
 	add_child(pivot)
 	model = arena.character(pivot, presence, Vector3.ZERO, 0.0)
-	anim = model.get_node_or_null("AnimationPlayer")
+	rig = arena.rig_of(model)
 	_name_label = arena.label(self, arena.player_name(player_id), Vector3(0, 2.2, 0), 0.007, arena.suit_color(presence))
 	# Online each player moves themselves; in local play the host (this machine) moves everyone.
 	set_multiplayer_authority(1 if GameManager.local_game else player_id, true)
@@ -98,16 +108,19 @@ func _physics_process(delta: float) -> void:
 	else:
 		position = position.lerp(net_position, clampf(delta * REMOTE_SMOOTHING, 0.0, 1.0))
 	pivot.rotation.y = rotate_toward(pivot.rotation.y, net_facing, delta * 14.0)
-	_animate()
+	_animate(delta)
 
 
-func _animate() -> void:
-	if anim == null:
+func _animate(delta: float) -> void:
+	var pace: float = speed * arena.speed_factor(id) / RUN_ANIM_SPEED
+	rig.set_base(run_anim if net_moving else IDLE_ANIM, pace if net_moving else 1.0, BLEND)
+	if not net_moving:
+		_step_left = 0.0
 		return
-	var want := RUN_ANIM if net_moving else IDLE_ANIM
-	if anim.assigned_animation != want:
-		anim.play(want, BLEND)
-	anim.speed_scale = (speed * arena.speed_factor(id) / RUN_ANIM_SPEED) if net_moving else 1.0
+	_step_left -= delta * pace
+	if _step_left <= 0.0:
+		_step_left = STEP_SECONDS
+		arena.sfx(SND_STEPS, self, -12.0)
 
 
 ## Every peer, when the host says this player died.
@@ -116,13 +129,17 @@ func die() -> void:
 		return
 	alive = false
 	active = false
-	net_moving = false
 	collision_layer = 0
-	if anim:
-		anim.pause()
-	var tween := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tween.tween_property(pivot, "rotation:x", -PI / 2.0, 0.45)
+	rig.release()
+	rig.action("die_running" if net_moving else "die_standing", 1.0, 0.1, 0.0, true)
+	net_moving = false
+	arena.sfx(SND_DEATH, self, -4.0)
+	get_tree().create_timer(0.35).timeout.connect(_fall_sound)
 	_name_label.modulate.a = 0.35
+
+
+func _fall_sound() -> void:
+	arena.sfx(SND_FALL, self, -6.0)
 
 
 ## Text under the player's name (status, "+1"...).
