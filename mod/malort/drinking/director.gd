@@ -37,6 +37,7 @@ var _minigame_rules: RefCounted  # host: MinigameRules for the minigame in progr
 var _pending: Dictionary = {}
 var _pending_session: bool = false
 var _tally: Dictionary = {}
+var _keys: Dictionary = {}  # host: network id -> tab key, for the whole session
 var _give: Dictionary = {}  # host: active give turn
 var _my_give_turn: bool = false  # client: this peer is the active giver
 
@@ -91,6 +92,7 @@ func _attach_controller(ctrl: Node) -> void:
 	_pending.clear()
 	_pending_session = false
 	_tally.clear()
+	_keys.clear()
 	_give.clear()
 	_overlay.hide_state()
 	ctrl.tree_exited.connect(_on_controller_exited.bind(ctrl), CONNECT_ONE_SHOT)
@@ -183,6 +185,12 @@ func _on_score_screen_finished() -> void:
 
 func _run_drinking_break(results: Dictionary, title: String) -> void:
 	var ids: Array = PlayerManager.player_presences.keys()
+	# Resolve keys and names now: a player who drops during the give turns keeps their row.
+	var keys: Dictionary = {}
+	var names: Dictionary = {}
+	for id in ids:
+		keys[id] = _stable_key(id)
+		names[id] = _player_name(id)
 	var lines := _format_lines(results)
 	_show_rpc.rpc({"title": title, "lines": lines})
 	await get_tree().create_timer(clampf(3.0 + 1.2 * lines.size(), 5.0, 10.0)).timeout
@@ -192,11 +200,6 @@ func _run_drinking_break(results: Dictionary, title: String) -> void:
 		if results[giver].gives > 0 and giver in ids and ids.size() >= 2:
 			await _run_give_turn(giver, results[giver].gives, results, received, title, lines)
 
-	var keys: Dictionary = {}
-	var names: Dictionary = {}
-	for id in ids:
-		keys[id] = _stable_key(id)
-		names[id] = _player_name(id)
 	var deltas := Tally.apply(_tally, results, received, keys, names)
 	_show_rpc.rpc({"title": title, "lines": lines, "tally": Tally.rows(_tally, deltas)})
 	await get_tree().create_timer(TAB_SECONDS).timeout
@@ -224,6 +227,8 @@ func _run_give_turn(giver: int, amount: int, results: Dictionary, received: Dict
 			return
 		_poll_host_give_input()
 		var seconds := ceili((_give.deadline - Time.get_ticks_msec()) / 1000.0)
+		if not PlayerManager.player_presences.has(_give.giver):
+			seconds = 0  # the giver left: don't make everyone wait out the clock
 		if seconds <= 0:  # time's up: the rest go to the highlighted player
 			var t: int = _give.targets[_give.index]
 			received[t] = int(received.get(t, 0)) + _give.remaining
@@ -343,13 +348,21 @@ func _player_name(id: int) -> String:
 	return String(presence.network_name).to_upper() if presence else "PLAYER %d" % id
 
 
-## Online: SteamID survives reconnects (network ids don't). Local: the device id.
+## The player's tab row. Network ids change on reconnect, so a reconnecting player inherits the
+## key of the id the game says they're returning as (reconnect_id). Local: the device id.
 func _stable_key(id: int) -> String:
+	if _keys.has(id):
+		return _keys[id]
+	var key := "dev:%d" % id
 	if not GameManager.local_game and NetworkManager.active_backend:
 		var info: Dictionary = NetworkManager.active_backend.connected_players.get(id, {})
-		if info.has("id"):
-			return "steam:%s" % info.id
-	return "dev:%d" % id
+		var previous := int(info.get("reconnect_id", 0))
+		if previous != 0 and _keys.has(previous):
+			key = _keys[previous]
+		elif info.has("id"):
+			key = "net:%s" % info.id  # SteamID under Steam, the network id under ENet
+	_keys[id] = key
+	return key
 
 
 # --- RPCs ----------------------------------------------------------------------

@@ -14,7 +14,7 @@
 
 - `steam_backend.gd` is used in release builds: friends-only Steam lobbies via GodotSteam and `SteamMultiplayerPeer`.
 - `enet_backend.gd` talks ENet on `127.0.0.1:25565`. `NetworkManager._ready` only picks it in the editor, but the shipped developer lobby (below) selects it in release builds too.
-- `NetworkManager.active_backend.connected_players[peer_id]` holds `id`, `peer_id`, `name`, `customization`, `reconnect_id`, `game_version`, and optionally `debug`. Under Steam `id` is the SteamID; under ENet it's the network id. That breaks nothing, but the drink tab only follows a reconnecting player under Steam.
+- `NetworkManager.active_backend.connected_players[peer_id]` holds `id`, `peer_id`, `name`, `customization`, `reconnect_id`, `game_version`, and optionally `debug`. Under Steam `id` is the SteamID; under ENet it's the network id. On a reconnect, `reconnect_id` is the network id the player is returning as, so the drinking director (`_stable_key`) hands the new id that id's tab row under both backends.
 
 ## Testing online on one PC
 
@@ -25,7 +25,17 @@ The pack ships the developers' own harness, `res://scenes/debug_lobby/debug_lobb
 
 Bootstrap never opens this scene in release builds, so `--malort-net-test=host|join` and `--malort-net-lobby` (`mod/malort/debug/net_test.gd`) switch to it from the main menu. They also force windowed mode, because a saved fullscreen setting ignores the tiling. `scripts/net-test.ps1` launches the windows, and each window gets its own `--log-file`.
 
-What `net-test.ps1` covers: separate processes, real RPCs, host authority, `_config_rpc`, live streaming both ways, and client give input. Not yet scripted, but possible with this setup: version mismatch, late join, disconnects. Not covered at all: Steam lobbies, invites, `SteamMultiplayerPeer` and real latency. Those still need two machines.
+`net-test.ps1` runs these scenarios (`-Scenario` picks some; each is described at the top of `net_test.gd`):
+
+| Scenario | What it proves |
+|---|---|
+| `basic` | Both bar minigames, `_live_rpc` both ways, a client's give turn, picker grid and landing identical on both peers |
+| `mismatch` | A guest with a different `game_version` is refused (`VersionMismatch`) |
+| `drop-play` | The guest quits mid-pour; the host finishes the round and the session alone |
+| `drop-give` | The guest quits during its own give turn; the turn ends at once and its tab row stays |
+| `reconnect` | The guest leaves and a new process rejoins as it; the score, the drink tab and `_config_rpc` follow |
+
+Mid-session joins are only accepted as **reconnects** (matched by name under ENet, by SteamID under Steam), and only while the briefing is up (`Game.can_check_for_connect_requests`). A brand-new player can't join a session in progress. Base-game bug, patched by `patches/briefing_screen.gd`: the briefing's `players_ready` kept the id of anyone who left while it was up, so nobody else could ever be all ready. A (re)join also resets everyone's READY. Not covered here: Steam lobbies, invites, `SteamMultiplayerPeer` and real latency. Those still need two machines.
 
 ## Version gate
 

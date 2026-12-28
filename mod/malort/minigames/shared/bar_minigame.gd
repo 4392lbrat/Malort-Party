@@ -121,7 +121,7 @@ func all_players_loaded() -> void:
 
 func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}) -> void:
 	super.initialize(_round_number, _total_rounds, _scores)
-	_round_params_rpc.rpc(make_round_params(_round_number, _total_rounds))
+	_round_params_rpc.rpc(make_round_params(_round_number, _total_rounds), _round_number)
 	state_machine.transition_to_rpc.rpc(&"Round", {"round": _round_number, "total": _total_rounds})
 
 
@@ -453,13 +453,16 @@ func _end_round() -> void:
 # --- RPCs ------------------------------------------------------------------------------------
 
 @rpc("authority", "call_local", "reliable")
-func _round_params_rpc(p: Dictionary) -> void:
+func _round_params_rpc(p: Dictionary, round_index: int) -> void:
+	round_number = round_index  # only the host gets initialize(); clients learn the round here
 	params = p
 	on_round_params()
 
 
 @rpc("authority", "call_local", "reliable")
 func _start_play_rpc() -> void:
+	if playing or _round_over:
+		return  # the countdown can expire twice (seen with one player left online)
 	state_machine.transition_to(&"Play")
 	playing = true
 	_deadline_ms = Time.get_ticks_msec() + int(play_seconds * 1000.0)

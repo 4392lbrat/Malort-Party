@@ -3,7 +3,7 @@ extends Node
 ## No class_name: the game's global class cache is fixed at startup, so mod classes
 ## must be referenced by path (preload) instead.
 
-const MOD_VERSION: String = "0.5.0"
+const MOD_VERSION: String = "0.5.1"
 const MAIN_MENU_SCENE: String = "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_PATH: String = "user://malort_settings.json"
 
@@ -15,12 +15,14 @@ const MinigameRegistry = preload("res://malort/minigames/registry.gd")
 ## scenes loaded afterwards instantiate ours. No game code is copied.
 const SCRIPT_EXTENSIONS: PackedStringArray = [
 	"res://malort/patches/game_picker.gd",
+	"res://malort/patches/briefing_screen.gd",
 ]
 
 var drinking: Node  # Director, at /root/Malort/Drinking on every peer
 var _badge_layer: CanvasLayer
 var _badge: Button
 var _main_menu_seen: bool = false
+var _extension_targets: Dictionary = {}  # extension path -> the game path it took over
 
 
 func _init() -> void:
@@ -28,7 +30,9 @@ func _init() -> void:
 	Globals.game_version = "%s+malort.%s" % [Globals.game_version, MOD_VERSION]
 	for path in SCRIPT_EXTENSIONS:
 		var ext: Script = load(path)
-		ext.take_over_path(ext.get_base_script().resource_path)
+		var game_path := ext.get_base_script().resource_path
+		_extension_targets[path] = game_path
+		ext.take_over_path(game_path)
 
 
 func _ready() -> void:
@@ -154,10 +158,11 @@ func _run_selftest() -> void:
 		"drinking_intensity": drinking.intensity,
 		"game_uid_still_resolves": ResourceUID.has_id(ResourceUID.text_to_id("uid://bkv1mt38s6xl5")),
 		"minigame_count": Globals.MinigameIdentifier.size(),
-		"picker_extended": _extension_installed("res://minigames/intermission_new/components/intermission_game_picker.gd"),
+		"extensions_not_installed": _missing_extensions(),
 		"scripts_failing_to_compile": _broken_scripts("res://malort"),
 	}
-	report["passed"] = report.main_menu_reached and report.picker_extended and report.scripts_failing_to_compile.is_empty()
+	report["passed"] = report.main_menu_reached and report.extensions_not_installed.is_empty() \
+		and report.scripts_failing_to_compile.is_empty()
 	var f := FileAccess.open("user://malort_selftest.json", FileAccess.WRITE)
 	f.store_string(JSON.stringify(report, "  "))
 	f.close()
@@ -179,6 +184,12 @@ func _broken_scripts(dir_path: String) -> Array:
 	return broken
 
 
-func _extension_installed(game_path: String) -> bool:
-	var script: Script = load(game_path)
-	return script != null and script.get_base_script() != null and script.can_instantiate()
+## SCRIPT_EXTENSIONS whose game path doesn't now load our (compiling) extension.
+func _missing_extensions() -> Array:
+	var missing: Array = []
+	for path in SCRIPT_EXTENSIONS:
+		var game_path := _extension_targets.get(path, "") as String
+		var script: Script = load(game_path) if game_path != "" else null
+		if script == null or script.get_base_script() == null or not script.can_instantiate():
+			missing.append(path)
+	return missing

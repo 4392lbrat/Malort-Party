@@ -34,7 +34,7 @@ overrides/    full copies of game scripts we must replace (currently only autolo
 scripts/      deploy.ps1, uninstall.ps1
 ```
 
-**Changing a game script without copying it: script extensions** (verified with the minigame picker). A mod script `extends "res://<game script>.gd"` and overrides only what it needs; it can call `super(...)`. `Malort._init()` loads each one in `SCRIPT_EXTENSIONS` and calls `take_over_path(<game path>)`, so scenes loaded afterwards instantiate ours. This only works for scenes that haven't been loaded yet, which covers everything after the main menu. An overridden `@rpc` method must repeat its `@rpc` annotation.
+**Changing a game script without copying it: script extensions** (verified with the minigame picker). A mod script `extends "res://<game script>.gd"` and overrides only what it needs; it can call `super(...)`. `Malort._init()` loads each one in `SCRIPT_EXTENSIONS` and calls `take_over_path(<game path>)`, so scenes loaded afterwards instantiate ours. This only works for scenes that haven't been loaded yet, which covers everything after the main menu. An overridden `@rpc` method must repeat its `@rpc` annotation. Elsewhere in mod code, **don't test a taken-over class with `is`** (e.g. `node is Intermission_GamePicker`): it broke the whole function it was in, with no error printed. Duck-type instead (`node.has_method("setup_icons_from_data_rpc")`).
 
 A loose full copy (`overrides/`) is only needed for autoloads, and only `globals.gd` for its const tables.
 
