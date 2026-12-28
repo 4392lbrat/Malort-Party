@@ -49,23 +49,37 @@ Not yet solved: editing mod scenes that reference game assets in the editor. The
 
 | File | Role |
 |---|---|
-| `rules.gd` | Pure rule logic and the intensity tables (`SIPS`). Unit-tested by `mod/tests/test_rules.gd` |
-| `director.gd` | Node at `/root/Malort/Drinking`. Hooks, per-round tallies, the score-screen gate, and the show/hide RPCs |
-| `overlay.gd` | Callout panel (CanvasLayer 98, uses the game's `whitrabt.ttf`) |
+| `rules.gd` | Pure rule logic, intensity tables (`SIPS`), `describe()` for the rules screen |
+| `tally.gd` | Pure session drink tracker ("the tab"), keyed by a stable player key (SteamID online, device locally) |
+| `minigame_rules.gd` | Minigame-specific rules: `TEXTS` for the rules panel, and host-side hooks that call `director.record_event(id, units, reason, give)` |
+| `director.gd` | Node at `/root/Malort/Drinking`. Hooks, tallies, the score-screen gate, give turns, the rules panel and RPCs |
+| `overlay.gd` | Drinking-break screen (CanvasLayer 98, the game's `whitrabt.ttf`). Renders a state dict: callouts, give picker, tab |
+| `rules_panel.gd` | Rules list (CanvasLayer 97). Shown automatically beside the ready-up screen, and anywhere with **F7** |
 
-Rules are generic, so they work for every minigame. The values below are for `normal`; `light` and `heavy` scale them (see `SIPS`):
-- **Blank round** (scored 0 in a round): drink 1
-- **Last place** in the minigame (ties all drink): drink 2
-- **Winner**: gives out 2
-- **Wipeout** (nobody scored): everyone drinks 1, replacing the rules above
-- **Session loser**: finishes their drink
+`rules.gd`, `tally.gd` and the bookkeeping in `minigame_rules.gd` are covered by `mod/tests/test_rules.gd`.
 
-Flow, all on the host:
-1. Each round's Minigame signals are tallied.
-2. When the controller enters `MinigameEnd`, the rules are evaluated (session rules too if the playlist is now empty).
-3. The director disconnects the controller's `_on_score_screen_finished` from `screen_score.score_screen_finished` and handles it itself. It sends `_show_rpc` to all peers, waits 6–15 s, sends `_hide_rpc`, then calls the controller's original method.
+The generic rules (values for `normal`; see `SIPS` for the others) are listed in-game by `Rules.describe()`:
+- blank round (once per minigame)
+- last place
+- winner gives
+- wipeout (replaces the other rules)
+- session loser finishes their drink
 
-Each RPC carries the full callout payload, so clients keep no drinking state. Verified locally by `--malort-e2e` (a real `LocalGame` session with forced round results). **Not yet verified online.** Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**.
+Minigame-specific events are worth `SIPS[intensity].event` per unit, drunk or given. The rules panel lists them beside the ready-up screen. There is deliberately no cap.
+
+How the minigame hooks work, on the host:
+- The director makes one `MinigameRules` per minigame and forwards every node added while it is active.
+- Nodes are matched by their script's `class_name`, as a string (`_HOOKS`), and their signals are connected. Where the game has no signal, a property is polled each frame instead (`_changed_<property>`).
+- Player ids are read from the node's `player_presence` when the event fires. Events are deduped per player per round, and "first to…" awards are given once per round.
+- `round_finished()` runs end-of-round checks, and `finish()` at MinigameEnd flushes rules that span rounds.
+- Where each hook comes from is in [minigames.md](minigames.md#gameplay-and-drinking-hooks).
+
+The drinking break runs on the host, gated on `screen_score.score_screen_finished`. The director disconnects the controller's `_on_score_screen_finished` and calls it itself once the break ends:
+1. **Callouts** for 5–10 s.
+2. **Give turns**, one per giver (15 s each). The giver picks targets with left/right and gives with READY (local, per device) or CONFIRM (online). An online giver's client sends `_give_input_rpc` to the host, which checks the sender. Unassigned sips go to the highlighted player when time runs out. The default target is whoever drinks most this game.
+3. **The tab**: running totals, plus this game's delta and finished drinks, for 6 s.
+
+Every `_show_rpc` carries the full display state, so clients hold no drinking state. Only `_config_rpc(intensity)` is sent at session start and to late joiners, for the rules panel. Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**. Verified locally by `--malort-e2e`. **Not yet verified online**, including client-side giving.
 
 ## Rules for mod code
 
@@ -76,6 +90,6 @@ Each RPC carries the full callout payload, so clients keep no drinking state. Ve
 ## Roadmap
 
 1. ~~Loader proof of concept~~: done. Next, test online with two machines or accounts.
-2. ~~Drinking layer v1~~: done. Next: playtest tuning and an in-game rules reference.
+2. ~~Drinking layer v1~~, ~~tracker, give turns, rules screen~~, ~~minigame-specific rules~~: done. Next, playtest each minigame's hooks in real play (only Wrong Way's are tested).
 3. First new minigame: registered in the `globals.gd` override, following minigame-framework.md.
-4. Per-minigame drink events (see the notes in minigames.md) and more minigames.
+4. More minigames.

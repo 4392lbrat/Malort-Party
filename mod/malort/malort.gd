@@ -3,7 +3,7 @@ extends Node
 ## No class_name: the game's global class cache is fixed at startup, so mod classes
 ## must be referenced by path (preload) instead.
 
-const MOD_VERSION: String = "0.2.0"
+const MOD_VERSION: String = "0.4.0"
 const MAIN_MENU_SCENE: String = "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_PATH: String = "user://malort_settings.json"
 
@@ -41,8 +41,13 @@ func _ready() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _badge_layer.visible and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F8:
+	if not (event is InputEventKey and event.pressed and not event.echo):
+		return
+	if event.keycode == KEY_F8 and _badge_layer.visible:  # intensity: main menu only
 		_cycle_intensity()
+		get_viewport().set_input_as_handled()
+	elif event.keycode == KEY_F7:  # rules reference: anywhere
+		drinking.toggle_reference()
 		get_viewport().set_input_as_handled()
 
 
@@ -89,7 +94,7 @@ func _build_badge() -> void:
 
 
 func _update_badge() -> void:
-	_badge.text = "MALORT PARTY v%s  |  DRINKING: %s  [F8]" % [MOD_VERSION, drinking.intensity.to_upper()]
+	_badge.text = "MALORT PARTY v%s  |  DRINKING: %s  [F8]  |  RULES [F7]" % [MOD_VERSION, drinking.intensity.to_upper()]
 
 
 func _on_node_added(node: Node) -> void:

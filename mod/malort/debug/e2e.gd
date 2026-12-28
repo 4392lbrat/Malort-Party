@@ -20,7 +20,8 @@ func _ready() -> void:
 		Globals.MinigameIdentifier.EscalatorPit: [{-1: 2, 0: 0}, {-1: 0, 0: 1}],
 		Globals.MinigameIdentifier.DiscoDodge: [{-1: 0, 0: 0}],
 	}
-	get_parent().drinking.callouts_shown.connect(_on_callouts_shown)
+	get_parent().drinking.state_shown.connect(_on_state_shown)
+	get_parent().drinking.give_turn_started.connect(_on_give_turn)
 	get_tree().node_added.connect(_on_node_added)
 	_start_ms = Time.get_ticks_msec()
 	# Let the main menu settle first (quitting/changing scene during its intro is crash-prone).
@@ -49,6 +50,7 @@ func _process(_delta: float) -> void:
 		if _briefing_seen_ms == 0:
 			_briefing_seen_ms = now
 		elif now - _briefing_seen_ms > 3000:
+			_rules_panel_seen = _rules_panel_seen or get_parent().drinking._rules_panel.visible
 			for id in PLAYERS:
 				briefing.set_ready_rpc(id, true)
 			_note("all players readied (state=%s)" % _controller.state_machine.current_state.name)
@@ -121,6 +123,8 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 	if not is_instance_valid(mg):
 		return
 	var scores: Dictionary = _plan.get(id, [{}])[mini(r, _plan.get(id, [{}]).size() - 1)]
+	if id == Globals.MinigameIdentifier.EscalatorPit and r == 0:
+		_fire_wrong_way_events(mg)
 	_note("%s round %d: forcing finish with scores %s" % [Globals.MinigameIdentifier.keys()[id], r + 1, scores])
 	for pid in scores:
 		if scores[pid] > 0:
@@ -128,13 +132,47 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 	mg.state_machine.transition_to("Finish")
 
 
-func _on_callouts_shown(title: String, lines: Array) -> void:
-	var texts: Array = lines.map(func(l): return l.text)
-	_note("CALLOUTS '%s': %s" % [title, texts])
-	_callouts.append({"title": title, "lines": texts, "t": Time.get_ticks_msec()})
-	if title == "LAST CALL":
-		await get_tree().create_timer(20.0).timeout
+## Exercises the minigame-rule hooks through real player nodes (nothing in the game listens
+## to these two signals): BOB is shredded, ALICE reaches the top first.
+func _fire_wrong_way_events(mg: Node) -> void:
+	var fired := 0
+	for node in mg.find_children("*", "", true, false):
+		var script: Script = node.get_script()
+		if script == null or script.get_global_name() != &"EscalatorPitPlayer" or node.player_presence == null:
+			continue
+		match node.player_presence.network_id:
+			0:
+				node.dead.emit(12345)  # the game emits the local peer id here; the hook ignores it
+				fired += 1
+			-1:
+				node.top_reached.emit()
+				fired += 1
+	_note("fired %d Wrong Way events" % fired)
+
+
+var _give_states: int = 0
+var _rules_panel_seen: bool = false
+
+
+func _on_state_shown(state: Dictionary) -> void:
+	if state.has("give"):
+		_give_states += 1
+		return  # the picker re-broadcasts every second; don't log each one
+	var texts: Array = state.get("lines", []).map(func(l): return l.text)
+	var tab: Array = state.get("tally", []).map(func(r): return "%s %d(+%d) fin%d" % [r.name, r.sips, r.delta, r.finishes])
+	_note("OVERLAY '%s': %s %s" % [state.title, texts, ("TAB " + str(tab)) if not tab.is_empty() else ""])
+	if tab.is_empty():
+		_callouts.append({"title": state.title, "lines": texts})
+	elif state.title == "LAST CALL":
+		await get_tree().create_timer(15.0).timeout
 		_finish("completed")
+
+
+## Give one sip by "pressing" the button, then let the timer hand out the rest (tests both paths).
+func _on_give_turn(giver_id: int) -> void:
+	_note("give turn for %s" % PLAYERS.get(giver_id, giver_id))
+	await get_tree().create_timer(1.5).timeout
+	get_parent().drinking._give_input("give")
 
 
 func _finish(outcome: String) -> void:
@@ -142,15 +180,23 @@ func _finish(outcome: String) -> void:
 		return
 	_done = true
 	var all_text := str(_callouts)
+	var tab: Dictionary = {}
+	for row in get_parent().drinking.tally_rows():
+		tab[row.name] = row
 	var checks := {
 		"two_callout_screens": _callouts.size() == 2,
 		"first_has_last_place_and_winner": _callouts.size() > 0 and "last place" in str(_callouts[0]) and "winner" in str(_callouts[0]),
 		"wipeout_detected": "nobody scored" in all_text,
 		"session_loser_finishes": "FINISH YOUR DRINK" in all_text,
-		"names_resolved": "ALICE" in all_text and "BOB" in all_text,
+		"give_picker_shown": _give_states > 0,
+		"rules_panel_shown_at_briefing": _rules_panel_seen,
+		"minigame_rules_hooked": _callouts.size() > 0 and "shredded" in str(_callouts[0]) and "first to the top" in str(_callouts[0]),
+		# BOB: shredded 1 + blank 1 + last 2 + ALICE's 3 gives (winner 2 + first to the top 1).
+		"tab_bob_7_sips_1_finish": tab.has("BOB") and tab.BOB.sips == 7 and tab.BOB.finishes == 1,
+		"tab_alice_2_sips": tab.has("ALICE") and tab.ALICE.sips == 2,
 	}
 	var passed := outcome == "completed" and not checks.values().has(false)
-	var report := {"outcome": outcome, "passed": passed, "checks": checks, "callouts": _callouts, "log": _log}
+	var report := {"outcome": outcome, "passed": passed, "checks": checks, "tab": tab, "callouts": _callouts, "log": _log}
 	var f := FileAccess.open("user://malort_e2e.json", FileAccess.WRITE)
 	f.store_string(JSON.stringify(report, "  "))
 	f.close()

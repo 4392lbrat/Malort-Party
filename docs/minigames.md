@@ -28,11 +28,31 @@
 
 The unreleased minigames ship with full code and scenes, so they can be studied or finished as mod content.
 
-## Notes
+## Gameplay and drinking hooks
 
-Add a section per minigame as it gets studied: rules, scoring (file:function), drink-worthy events, hook point.
+The rules summaries come from each minigame's in-game briefing (`LOC_MG_BRIEF_xx`). The drinking rules themselves are `TEXTS` in `mod/malort/drinking/minigame_rules.gd`. This table records where each rule's event comes from. "Player" is the minigame's player script; "main" is its root script.
 
-### WRONG WAY (`EscalatorPit`)
-- Rules: enter direction sequences to climb a down-escalator. Fall behind into the shredder and you die.
-- Scoring (`scripts/escalator_pit.gd`): the first finisher gets 2 and later finishers get 1 (`_on_finish_area_entered`). Each death gives +1 to every survivor (`_on_kill_area_entered`). The last survivor gets +1 (`check_game_end` → `player_scores_finalized`).
-- Drink events: death, last place.
+All sources were checked in the decompiled code to fire on the host. Each is deduped per player per round unless the rule says "every". Only Wrong Way's hooks have run in a test (`--malort-e2e`); the rest are unverified in real play.
+
+| Title | Rules (briefing) | Hook source |
+|---|---|---|
+| SMOKE BREAK | Smoke in order; too much smoke = cough, too little = slow | player `eliminated()` (from `eliminate_rpc`); coughing: the anim handler's `anim_player.animation_started("coughingN")` (`start_coughing` is a call_local RPC) |
+| FIREARM FACTORY | Find parts, build the gun, shoot everyone | player `dead(id, killer_id)`, on every peer after `kill_rpc` |
+| WRONG WAY | Climb the down-escalator | player `dead()` (its id argument is the local peer's, so use the node's own); player `top_reached()` from `finish_rpc` |
+| CHISEL GAUNTLET | Memorize, carve, submit | `shotgun_handler.eliminate_player_by_id(id)` from `verifiy_player_rpc` |
+| MINEFIELD | Sonar through a minefield | player `exploded(id)`: server-only, with two emit paths; player `finish_reached()` from `finished_rpc` |
+| TUNNEL HAZARD | Hide in green zones from the train | player `event_died(id)`, server-only |
+| STABLE FOOTING | Shuffled tiles; don't fall | player `died(id)` from `fall_rpc` |
+| TABLE MANNERS | Don't eat while the Host watches; finish your meal | player `died(id)`, server-only; plate check at round end: `not is_dead and not is_finished` |
+| INSIDE JOB | Find the syringe, infect others; infected revive and hunt | player `infected(id, by_id)`, server-only |
+| DUCK HUNT | Runners reach the exit; hunter shoots (headshot kills) | duck `shot_not_dead()` (hit, alive) and `got_shot(id)` (killed), both from `shot_rpc` and health-based; the hunter is the `DuckHuntHunterPlayer` node; duck `finished(id)` = escaped |
+| LETHAL REBOUND | Avoid bouncing discs | player `event_died(id)`, server-only; shover from the node's `shoved` and `ach_shoved_by_network_id` (the game's `event_shoved_died` drops id 0, i.e. local pad 0) |
+| DEBRIS PLATFORMS | Too much junk on your platform and you die | player `emit_died(id)`: server-only, also emitted by the compactor; `event_fallen(hit_by)` uses 0 for nobody, so a 0 is trusted only while `is_hit` |
+| SPINE BREAKER | Don't let it get you; if it does, get it off | grab: polls the device's `is_attached` (victim `attached_to`); player `emit_died(id)`, server-only |
+| THE FILTER | Sort the line: recycle tech, burn art | polls player `ach_invalid_inputs` (wrong sorts, counted on every peer); eliminations: polls main `dead_players` |
+| FORKLIFT CERTIFIED | Collect crates (steal allowed); least efficient eliminated | polls main `dead_players` |
+
+### Wrong Way scoring (`scripts/escalator_pit.gd`)
+- The first finisher gets 2 points and later finishers get 1 (`_on_finish_area_entered`).
+- Each death gives +1 to every survivor (`_on_kill_area_entered`).
+- The last survivor gets +1 (`check_game_end` → `player_scores_finalized`).
