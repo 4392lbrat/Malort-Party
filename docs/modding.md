@@ -84,7 +84,7 @@ The drinking break runs on the host, gated on `screen_score.score_screen_finishe
 2. **Give turns**, one per giver (15 s each). The giver picks targets with left/right and gives with READY (local, per device) or CONFIRM (online). An online giver's client sends `_give_input_rpc` to the host, which checks the sender. Unassigned sips go to the highlighted player when time runs out. The default target is whoever drinks most this game.
 3. **The tab**: running totals, plus this game's delta and finished drinks, for 6 s.
 
-Every `_show_rpc` carries the full display state, so clients hold no drinking state. Only `_config_rpc(intensity)` is sent at session start and to late joiners, for the rules panel. Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**. Verified locally by `--malort-e2e`. **Not yet verified online**, including client-side giving.
+Every `_show_rpc` carries the full display state, so clients hold no drinking state. Only `_config_rpc(intensity)` is sent at session start and to late joiners, for the rules panel. Intensity is the host's setting (`user://malort_settings.json`), cycled with the main-menu badge or **F8**. Verified locally by `--malort-e2e`, and online (ENet, one PC) by `scripts/net-test.ps1`, including a client's give turn.
 
 ## Rules for mod code
 
@@ -94,7 +94,7 @@ Every `_show_rpc` carries the full display state, so clients hold no drinking st
 
 ## Roadmap
 
-1. ~~Loader proof of concept~~: done. Next, test online with two machines or accounts.
+1. ~~Loader proof of concept~~: done. ~~Online over ENet on one PC~~: done (`scripts/net-test.ps1`). Next, a Steam session on two machines.
 2. ~~Drinking layer v1~~, ~~tracker, give turns, rules screen~~, ~~minigame-specific rules~~: done. Next, playtest each minigame's hooks in real play (only Wrong Way's are tested).
 3. ~~First new minigames~~: Steady Pour and Slide the Glass (see minigame-framework.md). Next, playtest with real controllers and online, and tune the difficulty numbers.
 4. More minigames. A new bar-style game is a subclass of `bar_minigame.gd`; anything else can reuse its registration and state-machine setup.

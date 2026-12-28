@@ -13,8 +13,19 @@
 ## Backends (`modules/multiplayer/backends/`)
 
 - `steam_backend.gd` is used in release builds: friends-only Steam lobbies via GodotSteam and `SteamMultiplayerPeer`.
-- `enet_backend.gd` is used in the editor only.
-- `NetworkManager.active_backend.connected_players[peer_id]` holds `id`, `peer_id`, `name`, `customization`, `reconnect_id`, `game_version`, and optionally `debug`.
+- `enet_backend.gd` talks ENet on `127.0.0.1:25565`. `NetworkManager._ready` only picks it in the editor, but the shipped developer lobby (below) selects it in release builds too.
+- `NetworkManager.active_backend.connected_players[peer_id]` holds `id`, `peer_id`, `name`, `customization`, `reconnect_id`, `game_version`, and optionally `debug`. Under Steam `id` is the SteamID; under ENet it's the network id. That breaks nothing, but the drink tab only follows a reconnecting player under Steam.
+
+## Testing online on one PC
+
+The pack ships the developers' own harness, `res://scenes/debug_lobby/debug_lobby.tscn` (script `modules/multiplayer_lobby/multiplayer_menu.gd`):
+- Its `_ready` switches to the ENet backend.
+- Its HOST/JOIN buttons map to `_on_host_button_pressed()` and `_on_join_button_pressed()`. On the host, START calls `start_game.rpc()`.
+- Plain engine args (before `--`) drive it: `1`..`4` resize the window into a screen quarter and name the player P1..P4, and `host`/`join` press the buttons.
+
+Bootstrap never opens this scene in release builds, so `--malort-net-test=host|join` and `--malort-net-lobby` (`mod/malort/debug/net_test.gd`) switch to it from the main menu. They also force windowed mode, because a saved fullscreen setting ignores the tiling. `scripts/net-test.ps1` launches the windows, and each window gets its own `--log-file`.
+
+What `net-test.ps1` covers: separate processes, real RPCs, host authority, `_config_rpc`, live streaming both ways, and client give input. Not yet scripted, but possible with this setup: version mismatch, late join, disconnects. Not covered at all: Steam lobbies, invites, `SteamMultiplayerPeer` and real latency. Those still need two machines.
 
 ## Version gate
 

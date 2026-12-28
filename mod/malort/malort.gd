@@ -53,6 +53,12 @@ func _ready() -> void:
 		e2e.name = "E2E"
 		add_child(e2e)
 	for arg in args:
+		# Online testing on one PC through the game's ENet developer lobby (scripts/net-test.ps1).
+		if arg.begins_with("--malort-net-test=") or arg == "--malort-net-lobby":
+			var net: Node = load("res://malort/debug/net_test.gd").new()
+			net.name = "NetTest"
+			net.role = arg.trim_prefix("--malort-net-test=") if arg.contains("=") else "lobby"
+			add_child(net)
 		# Dev only: run a loose GDScript (absolute path) inside the game, e.g. to probe game resources.
 		if arg.begins_with("--malort-script="):
 			var probe: Node = load(arg.trim_prefix("--malort-script=")).new()
