@@ -9,7 +9,7 @@ Reference example: **Wrong Way** (`minigames/escalator_pit/`, the smallest real 
 | `enum MinigameIdentifier` | The id. Ints appear in saves and RPCs, so **append after `EMPTY`, never insert** |
 | `MinigamePaths` | id → `.tscn`. Required |
 | `MinigameIconPaths`, `MinigameReadableNames`, `MinigameTaglines` | icon, `LOC_MG_TITLE_xx`, `LOC_MG_TAGLINE_xx` |
-| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu |
+| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu. **The picker hard-codes 15 icons** (`intermission_game_picker.gd`, `for i in 15`), and the current whitelist has exactly 15, so a 16th minigame needs a picker fix |
 | `default_playlist`, `MinigameRoundsByPlayerCount` | story order/rounds and per-player-count round overrides |
 
 These are `const`, so adding a minigame means editing `overrides/autoloads/globals.gd`. The intermission also has per-minigame resources wired in its scene (`Intermission_IconResource`, `Intermission_GameBriefInfo`). **Check how they are indexed before adding the first minigame.**

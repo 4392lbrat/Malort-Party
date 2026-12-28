@@ -45,7 +45,7 @@ SessionIntro → MinigamePick → MinigameBrief → MinigameStart → MinigamePl
 MinigamePick with an empty list → SessionEnd
 ```
 
-Transitions use `state_machine.transition_to_rpc.rpc(&"Name")` and are host-driven. Key methods: `generate_session_playlist()`, `load_minigame(id, is_round, total_rounds)` (loads `Globals.MinigamePaths[id]`), `update_scores(more_rounds)`, `clear_minigame_rpc(was_cutscene)`.
+Transitions use `state_machine.transition_to_rpc.rpc(&"Name")` and are host-driven. `state_changed` fires after `enter()`, so a state that transitions immediately (`MinigameStart`) is never observed: listeners see `MinigamePlaying` twice instead. The first minigame's briefing/ready-up screen is shown while the session is still in `SessionIntro`. Later briefings happen in `MinigamePick`/`MinigameBrief`. Key methods: `generate_session_playlist()`, `load_minigame(id, is_round, total_rounds)` (loads `Globals.MinigamePaths[id]`), `update_scores(more_rounds)`, `clear_minigame_rpc(was_cutscene)`.
 
 ## Scoring
 

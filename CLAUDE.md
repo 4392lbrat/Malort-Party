@@ -18,7 +18,10 @@ Mod for **Machine Party** (Godot 4.5.2) that adds drinking-game rules and new mi
 ## Commands
 
 - Build and install: `scripts/deploy.ps1` (`-NoBuild` to reinstall only). Remove: `scripts/uninstall.ps1`.
-- Headless self-test: `"<install>\Machine Party.exe" --headless -- --malort-selftest`. It writes `user://malort_selftest.json` and quits.
+- Unit tests (no game needed): `<godot> --headless --path mod --script res://tests/test_rules.gd`.
+- Headless game checks, both of which write a report to `user://` and quit:
+  - `"<install>\Machine Party.exe" --headless -- --malort-selftest` checks that the mod loads (about 20 s, writes `malort_selftest.json`).
+  - `-- --malort-e2e` drives a full local session through the drinking flow (about 3 min, writes `malort_e2e.json`).
 - In-game testing: launch with `-debug-tools` for a solo online session and an **F1** menu that jumps to any whitelisted minigame.
 
 ## Docs (read only when the task needs them)
