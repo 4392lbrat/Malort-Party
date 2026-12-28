@@ -36,6 +36,7 @@ const TEXTS: Dictionary = {
 
 const PENALTIES_PER_DRINK: int = 3
 const NO_ID: int = -1000000  # local ids include -1 (keyboard) and 0 (pad 0), so never use those
+const NO_MINIGAME: int = -1  # MinigameIdentifier values start at 0
 
 var _director: Object  # anything with record_event(id, units, reason, give)
 var _done: Dictionary = {}  # "reason|id" -> true: one-shot events, reset each round
@@ -47,6 +48,13 @@ var _penalties: Dictionary = {}  # id -> wrong sorts across all rounds (The Filt
 
 static func texts(minigame_key: String) -> PackedStringArray:
 	return PackedStringArray(TEXTS.get(minigame_key, []))
+
+
+## True when a round belongs to a different minigame than the state held for `held_id`.
+## Round 1 is always new: the controller resets it on every load, including a jump back
+## into the same minigame.
+static func is_new_minigame(round_number: int, minigame_id: int, held_id: int) -> bool:
+	return round_number <= 1 or minigame_id != held_id
 
 
 func _init(director: Object) -> void:

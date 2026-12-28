@@ -132,6 +132,12 @@ func _test_minigame_rules() -> void:
 	mr.finish()
 	_check(fake.events.size() == 1 and fake.events[0].id == 1 and fake.events[0].units == 2, "1 drink per 3 penalties")
 
+	var none := MinigameRules.NO_MINIGAME
+	_check(MinigameRules.is_new_minigame(1, 3, none), "first minigame of a session is new")
+	_check(not MinigameRules.is_new_minigame(2, 3, 3), "round 2 keeps the minigame's state")
+	_check(MinigameRules.is_new_minigame(2, 5, 3), "a different minigame is new even past round 1")
+	_check(MinigameRules.is_new_minigame(1, 3, 3), "jumping back into the same minigame starts fresh")
+
 
 func _test_wipeout_replaces_other_rules() -> void:
 	var r := Rules.evaluate_minigame([1, 2], [{}, {}], {1: 0, 2: 0}, "heavy")
