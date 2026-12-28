@@ -229,8 +229,8 @@ func _at_briefing() -> void:
 		if role == "join" and scenario == "reconnect" and phase == 1 and _next_is("SlideTheGlass"):
 			_drop("briefing for the second game")
 		return
-	if get_parent().drinking._rules_panel.visible:
-		_facts["saw_rules_panel"] = true
+	if _controller.intermission_manager.screen_briefing.has_drinking_page():
+		_facts["saw_rules_page"] = true
 	if now - _briefing_seen_ms < 3000 or now - _last_ready_ms < 3000:
 		return
 	if role == "host" and scenario == "reconnect" and _next_is("SlideTheGlass") \
@@ -466,7 +466,7 @@ func _checks() -> Dictionary:
 			else:
 				c["rejoined_game"] = is_instance_valid(_controller)
 				c["got_drinking_config"] = _session_rules_pending()
-				c["saw_rules_panel"] = _facts.has("saw_rules_panel")
+				c["saw_rules_page"] = _facts.has("saw_rules_page")
 				c["played_slide"] = _states_seen.has("SlideTheGlass:Finish")
 				c["last_call_tab"] = final_rows.size() == 2
 		"firewater":

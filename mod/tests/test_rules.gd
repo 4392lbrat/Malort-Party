@@ -80,6 +80,14 @@ func _test_describe() -> void:
 	_check("Last place: drink 2" in lines and "Shot: drink 1" in lines, "describe fills values")
 	_check(Rules.describe("off").size() == 1, "describe off")
 	_check("Dead: drink 4" in Rules.describe("heavy", PackedStringArray(["Dead: drink {2n}"])), "describe fills {2n}")
+	var page := Rules.briefing("normal", PackedStringArray(["Spilled: drink {n}"]))
+	_check(page.begins_with("Spilled: drink 1\n\n") and "Winner gives 2, last drinks 2" in page, "briefing page: game rules, then house rules")
+	_check(Rules.briefing("off") == "", "briefing page off")
+	_check(not "Scored 0" in Rules.briefing("light"), "briefing page skips the blank rule when it's 0")
+	for minigame in MinigameRules.TEXTS:  # the game's page fits about 30 characters a line
+		for line in Rules.briefing("heavy", MinigameRules.texts(minigame)).split("\n"):
+			_check(line.length() <= 38, "briefing line fits: %s" % line)
+	_check(Rules.summarize_reasons(PackedStringArray(["spilled", "blank round", "spilled"])) == "spilled x2, blank round", "reasons summarized")
 
 
 class FakeDirector:

@@ -96,27 +96,42 @@ static func merge(a: Dictionary, b: Dictionary) -> Dictionary:
 	return a
 
 
-## Human-readable rule list for the rules screen. specific: minigame-specific rule texts,
+## Human-readable rule list for the F7 reference. specific: minigame-specific rule texts,
 ## where "{n}" is one event's sips and "{2n}" two events' sips.
-## short: one line per rule (for the briefing screen's small panel), same rules.
-static func describe(intensity: String, specific: PackedStringArray = PackedStringArray(), short: bool = false) -> PackedStringArray:
+static func describe(intensity: String, specific: PackedStringArray = PackedStringArray()) -> PackedStringArray:
 	if not SIPS.has(intensity):
 		return PackedStringArray(["Drinking is OFF."])
 	var s: Dictionary = SIPS[intensity]
 	var out := PackedStringArray()
-	if short:
-		if s.blank > 0:
-			out.append("Scored 0 in a round: drink %d (once a game)" % s.blank)
-		out.append("Last place: drink %d. Winner: give %d" % [s.last, s.give])
-		out.append("Nobody scored: everyone drinks %d instead" % s.wipeout)
-		out.append("Lowest total at the end: finish your drink")
-	else:
-		if s.blank > 0:
-			out.append("Scored nothing in a round: drink %d (once per game)" % s.blank)
-		out.append("Last place: drink %d" % s.last)
-		out.append("Winner: give out %d" % s.give)
-		out.append("Nobody scored: everyone drinks %d (replaces the above)" % s.wipeout)
-		out.append("Lowest total at session end: finish your drink")
+	if s.blank > 0:
+		out.append("Scored nothing in a round: drink %d (once per game)" % s.blank)
+	out.append("Last place: drink %d" % s.last)
+	out.append("Winner: give out %d" % s.give)
+	out.append("Nobody scored: everyone drinks %d (replaces the above)" % s.wipeout)
+	out.append("Lowest total at session end: finish your drink")
+	out.append_array(_fill(specific, s))
+	return out
+
+
+## The DRINKING page of the briefing screen: this game's rules first, then the house rules, in lines
+## short enough for the game's page (about 30 characters). "" when drinking is off.
+static func briefing(intensity: String, specific: PackedStringArray = PackedStringArray()) -> String:
+	if not SIPS.has(intensity):
+		return ""
+	var s: Dictionary = SIPS[intensity]
+	var out := _fill(specific, s)
+	if not out.is_empty():
+		out.append("")
+	out.append("Winner gives %d, last drinks %d" % [s.give, s.last])
+	if s.blank > 0:
+		out.append("Scored 0 in a round: drink %d" % s.blank)
+	out.append("Nobody scores: all drink %d" % s.wipeout)
+	out.append("Lowest at the end: finish it")
+	return "\n".join(out)
+
+
+static func _fill(specific: PackedStringArray, s: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
 	for text in specific:
 		out.append(text.replace("{2n}", str(2 * s.event)).replace("{n}", str(s.event)))
 	return out
@@ -141,3 +156,14 @@ static func _max_score(ids: Array, scores: Dictionary) -> int:
 	for id in ids:
 		v = maxi(v, int(scores.get(id, 0)))
 	return v
+
+
+## "spilled, spilled, last place" -> "spilled x2, last place" (first-seen order).
+static func summarize_reasons(reasons: PackedStringArray) -> String:
+	var counts: Dictionary = {}
+	for r in reasons:
+		counts[r] = int(counts.get(r, 0)) + 1
+	var parts := PackedStringArray()
+	for r in counts:
+		parts.append(r if counts[r] == 1 else "%s x%d" % [r, counts[r]])
+	return ", ".join(parts)
