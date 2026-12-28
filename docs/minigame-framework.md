@@ -9,10 +9,12 @@ Reference example: **Wrong Way** (`minigames/escalator_pit/`, the smallest real 
 | `enum MinigameIdentifier` | The id. Ints appear in saves and RPCs, so **append after `EMPTY`, never insert** |
 | `MinigamePaths` | id → `.tscn`. Required |
 | `MinigameIconPaths`, `MinigameReadableNames`, `MinigameTaglines` | icon, `LOC_MG_TITLE_xx`, `LOC_MG_TAGLINE_xx` |
-| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu. **The picker hard-codes 15 icons** (`intermission_game_picker.gd`, `for i in 15`), and the current whitelist has exactly 15, so a 16th minigame needs a picker fix |
+| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu. The picker grid shows only 15 icons (`intermission_game_picker.gd`, `for i in 15`) from a shuffled list of all whitelisted games; our `patches/game_picker.gd` swaps the next, last and playlist games into those 15 |
 | `default_playlist`, `MinigameRoundsByPlayerCount` | story order/rounds and per-player-count round overrides |
 
-These are `const`, so adding a minigame means editing `overrides/autoloads/globals.gd`. The intermission also has per-minigame resources wired in its scene (`Intermission_IconResource`, `Intermission_GameBriefInfo`). **Check how they are indexed before adding the first minigame.**
+These are `const`, so adding a minigame means editing `overrides/autoloads/globals.gd`. Names and taglines can be plain text, since `tr()` returns unknown keys unchanged.
+
+The briefing screen (icon, brief pages, controls) comes from `IntermissionManager.minigame_icon_resource_array`, an array of `Intermission_IconResource` matched by `identifier`. `mod/malort/minigames/registry.gd` appends ours when the manager enters the tree. Control icons are `InputIconMapping.InputAction` values (0 = mouse left, 17 = controller south, which is `action_1`).
 
 ## `Minigame` base class (`modules/minigame/minigame.gd`)
 
@@ -54,11 +56,28 @@ The minigame's own `StateMachine` (child node named `StateMachine`) runs `Empty 
 - Input is read only by the local authority, or always in local play. Local play reads per device: `DynamicInput.is_action_just_pressed(presence.device_id, "left")`.
 - Outcomes (kills, finishes, points) are decided on the host and broadcast with `call_local` RPCs.
 
-## New-minigame checklist (draft, to be validated)
+## Adding a minigame (as done for Steady Pour and Slide the Glass)
 
-1. Our files go under `res://malort/minigames/<name>/` in `mod/`.
-2. The root script extends `Minigame` and implements `initialize`, `all_players_loaded`, `player_disconnected`, `cleanup` and the local-play `minigame_ready`.
-3. `StateMachine` with the shared `Round`, `PlayerMarker` and `Countdown` states, plus our own `Play` and `Finish`.
-4. Player scene: `set_player_presence_rpc`, authority-gated input, `DynamicInput` for local play. Up to 4 spawn markers.
-5. Score through `player_scored` / `player_scores_finalized` on the host.
-6. Register in the `globals.gd` override and add the icon, brief info and translation keys.
+1. **Register** in `overrides/autoloads/globals.gd`: append the id after `EMPTY`, then add the path, icon path, name, tagline and whitelist entry, each marked `# MALORT`. Add briefing data to `mod/malort/minigames/registry.gd` and drinking texts to `MinigameRules.TEXTS`.
+2. **Scene**: `res://malort/minigames/<name>/<name>.tscn` is a single root node whose script extends `Minigame`. Build everything else in code, because game resources aren't visible to the `mod/` editor.
+   - The `StateMachine` (child named `StateMachine`, `initial_state` `Empty`) holds the shared `Round`, `PlayerMarker` and `Countdown` states plus our `Play` and `Finish`. Set `owner = root` on every state, because the states call `owner.minigame_overlay`.
+   - `PlayerMarker` must stay: it fades out the black round screen. Give it an empty `players_node` if there are no player nodes.
+   - Instance `res://modules/minigame/components/overlay/minigame_overlay.tscn` into `minigame_overlay`.
+   - The root must define `fade_in_ambience()`, which the Round state calls.
+3. **Lifecycle**:
+   - Local play: emit `minigame_ready(1)` from `_ready`.
+   - Online: emit it from `all_players_loaded()` on the host.
+   - `initialize()` → `transition_to_rpc("Round")`. The countdown's `expired` → Play.
+   - The round ends with `player_scores_finalized` then `transition_to_rpc("Finish")`; Finish emits `minigame_finished`.
+4. **Players** don't have to be spawned nodes. Every peer can build the same visuals from `PlayerManager.player_presences` (sorted ids), which avoids a `MultiplayerSpawner`.
+5. **Character**:
+   - The game's model is `res://minigames/exploding_collar_race/models/main character2/main character2.glb`. It is about 4.4 units tall, faces -Z, and has the animations `standing idle`, `running` and `tpose`.
+   - For cosmetics, add `res://modules/character_customization/customization_assigner_instance.tscn` under its `Armature/Skeleton3D`, with `character_mesh` set to `character mesh`. Then call `assign_hat`, `assign_glasses` and `assign_suit_color` with `presence.customization`.
+6. **Input**:
+   - Use `DynamicInput.is_action_pressed(presence.device_id, "action_1")` for players this peer controls: all of them in local play, only your own online.
+   - Skip input while `PauseMenu.active` or the window is unfocused.
+7. **Drinking**: our minigames emit `malort_event(id, units, reason, give)` on the host. `MinigameRules` forwards it to the director.
+
+`mod/malort/minigames/shared/bar_minigame.gd` implements all of this for one-button, one-attempt-per-round games. See its header for the per-round flow and the subclass hooks.
+
+Testing: `"<install>\Machine Party.exe" -- --malort-minigame-test` plays both games with scripted inputs and writes `user://malort_minigame_test.json`. Run it without `--headless` to also save screenshots (`user://malort_shot_*.png`).

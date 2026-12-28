@@ -28,6 +28,9 @@ const TEXTS: Dictionary = {
 	"SpineBreaker": ["Grabbed by the Spine Breaker: drink {n}", "Spine broken: drink {n}"],
 	"BurnRecycle": ["Eliminated: drink {n}", "Every 3 wrong sorts: drink {n}"],
 	"ForkliftCertified": ["Eliminated: drink {n}"],
+	# Malort minigames report their own events through the malort_event signal.
+	"SteadyPour": ["Spilled: drink {n}", "Perfect pour: give {n}"],
+	"SlideTheGlass": ["Glass off the end: drink {n}", "Perfect slide: give {n}"],
 }
 
 const PENALTIES_PER_DRINK: int = 3
@@ -59,6 +62,13 @@ func new_round() -> void:
 func on_node_added(node: Node) -> void:
 	var script: Script = node.get_script()
 	if script == null:
+		return
+	if node.has_signal("malort_event"):  # our own minigames
+		node.malort_event.connect(func(id, units, reason, give) -> void:
+			if give:
+				_give(id, units, reason)
+			else:
+				_drink(id, units, reason))
 		return
 	var cls := String(script.get_global_name())
 	if cls == "" or not _HOOKS.has(cls):

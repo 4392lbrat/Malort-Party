@@ -19,21 +19,26 @@ Gotchas, all verified:
 - The exported pack also contains `project.binary`, `.godot/uid_cache.bin` and `.godot/global_script_class_cache.cfg`. Mounting with `replace_files = false` keeps the game's copies, and game UIDs still resolve.
 - The game crashes on exit if it quits during the main menu's intro. The self-test waits 10 s first.
 - Release builds flush `godot.log` only on warnings and errors, so `print()` lines can be missing from a live or killed run. Use `push_warning` for diagnostics you need to read.
+- Mod scripts that extend or use game classes (`Minigame`, `Intermission_IconResource`...) can't compile in `mod/`, which has no game code. Packing prints parse errors for them; that's expected, because the pack stores tokens and they compile inside the game. `deploy.ps1` ignores that stderr. `--malort-selftest` compiles every mod script in the game and lists any that fail.
+- With the window open, the game segfaults when it quits at the end of a test run, after the report is written. Headless runs exit cleanly.
 
 Assumed, not yet tested: `class_name` in mod scripts won't register, because the global class cache is read at startup. Reference mod scripts by path (`preload`) instead.
 
 ## Repo layout
 
 ```
-mod/          Godot 4.5.2 project → build/malort.pck. Shipped code lives under mod/malort/ (res://malort/);
-              mod/tests/ is excluded from the pack; malort/debug/e2e.gd ships but is inert without its flag
+mod/          Godot 4.5.2 project → build/malort.pck. Shipped code lives under mod/malort/ (res://malort/):
+                drinking/  minigames/  patches/ (script extensions)  debug/ (test harnesses, inert without flags)
+              mod/tests/ and mod/tools/ (icon generator) are excluded from the pack
 overrides/    full copies of game scripts we must replace (currently only autoloads/globals.gd)
 scripts/      deploy.ps1, uninstall.ps1
 ```
 
-Overrides that aren't autoloads would need a different mechanism. A loose file only works for autoloads, through `override.cfg`. For other game scripts, prefer hooks. If a replacement is truly needed, ship it in the pack with its `.remap` and mount with `replace_files = true`, once that has been tested.
+**Changing a game script without copying it: script extensions** (verified with the minigame picker). A mod script `extends "res://<game script>.gd"` and overrides only what it needs; it can call `super(...)`. `Malort._init()` loads each one in `SCRIPT_EXTENSIONS` and calls `take_over_path(<game path>)`, so scenes loaded afterwards instantiate ours. This only works for scenes that haven't been loaded yet, which covers everything after the main menu. An overridden `@rpc` method must repeat its `@rpc` annotation.
 
-Not yet solved: editing mod scenes that reference game assets in the editor. The `mod/` project can't see game resources. Options include temporarily linking the decompiled project's folders into `mod/` (gitignored), or building scenes in a scratch copy of the decompiled project and copying only our files back.
+A loose full copy (`overrides/`) is only needed for autoloads, and only `globals.gd` for its const tables.
+
+**Scenes that use game assets** can't be edited in the `mod/` editor, because it can't see game resources. Our minigame scenes are a single root node with a script, and the script builds everything in code from game resources loaded by `res://` path at runtime: state scripts, overlay, shaders, the character model. To look at a game resource, run a probe script inside the game: `"<install>\Machine Party.exe" --headless -- --malort-script=<absolute path to a .gd>`. It must extend Node, and it's added under `/root/Malort`.
 
 ## Hook points (no overrides needed)
 
@@ -91,5 +96,5 @@ Every `_show_rpc` carries the full display state, so clients hold no drinking st
 
 1. ~~Loader proof of concept~~: done. Next, test online with two machines or accounts.
 2. ~~Drinking layer v1~~, ~~tracker, give turns, rules screen~~, ~~minigame-specific rules~~: done. Next, playtest each minigame's hooks in real play (only Wrong Way's are tested).
-3. First new minigame: registered in the `globals.gd` override, following minigame-framework.md.
-4. More minigames.
+3. ~~First new minigames~~: Steady Pour and Slide the Glass (see minigame-framework.md). Next, playtest with real controllers and online, and tune the difficulty numbers.
+4. More minigames. A new bar-style game is a subclass of `bar_minigame.gd`; anything else can reuse its registration and state-machine setup.

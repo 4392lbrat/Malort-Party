@@ -3,12 +3,19 @@ extends Node
 ## No class_name: the game's global class cache is fixed at startup, so mod classes
 ## must be referenced by path (preload) instead.
 
-const MOD_VERSION: String = "0.4.0"
+const MOD_VERSION: String = "0.5.0"
 const MAIN_MENU_SCENE: String = "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_PATH: String = "user://malort_settings.json"
 
 const Rules = preload("res://malort/drinking/rules.gd")
 const Director = preload("res://malort/drinking/director.gd")
+const MinigameRegistry = preload("res://malort/minigames/registry.gd")
+
+## Script extensions: our script (which extends the game's) takes over the game script's path, so
+## scenes loaded afterwards instantiate ours. No game code is copied.
+const SCRIPT_EXTENSIONS: PackedStringArray = [
+	"res://malort/patches/game_picker.gd",
+]
 
 var drinking: Node  # Director, at /root/Malort/Drinking on every peer
 var _badge_layer: CanvasLayer
@@ -19,6 +26,9 @@ var _main_menu_seen: bool = false
 func _init() -> void:
 	# Separate modded lobbies from vanilla ones: the host refuses clients whose version differs.
 	Globals.game_version = "%s+malort.%s" % [Globals.game_version, MOD_VERSION]
+	for path in SCRIPT_EXTENSIONS:
+		var ext: Script = load(path)
+		ext.take_over_path(ext.get_base_script().resource_path)
 
 
 func _ready() -> void:
@@ -34,10 +44,20 @@ func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	if "--malort-selftest" in args:
 		_run_selftest()
+	elif "--malort-minigame-test" in args:
+		var test: Node = load("res://malort/debug/minigame_test.gd").new()
+		test.name = "MinigameTest"
+		add_child(test)
 	elif "--malort-e2e" in args:
 		var e2e: Node = load("res://malort/debug/e2e.gd").new()
 		e2e.name = "E2E"
 		add_child(e2e)
+	for arg in args:
+		# Dev only: run a loose GDScript (absolute path) inside the game, e.g. to probe game resources.
+		if arg.begins_with("--malort-script="):
+			var probe: Node = load(arg.trim_prefix("--malort-script=")).new()
+			probe.name = "Probe"
+			add_child(probe)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -98,6 +118,8 @@ func _update_badge() -> void:
 
 
 func _on_node_added(node: Node) -> void:
+	if node is IntermissionManager:
+		MinigameRegistry.install_briefings(node)
 	# The current scene root is added directly under /root.
 	if node.get_parent() != get_tree().root or node.scene_file_path == "":
 		return
@@ -126,9 +148,31 @@ func _run_selftest() -> void:
 		"drinking_intensity": drinking.intensity,
 		"game_uid_still_resolves": ResourceUID.has_id(ResourceUID.text_to_id("uid://bkv1mt38s6xl5")),
 		"minigame_count": Globals.MinigameIdentifier.size(),
+		"picker_extended": _extension_installed("res://minigames/intermission_new/components/intermission_game_picker.gd"),
+		"scripts_failing_to_compile": _broken_scripts("res://malort"),
 	}
+	report["passed"] = report.main_menu_reached and report.picker_extended and report.scripts_failing_to_compile.is_empty()
 	var f := FileAccess.open("user://malort_selftest.json", FileAccess.WRITE)
 	f.store_string(JSON.stringify(report, "  "))
 	f.close()
 	print("[Malort] selftest: ", JSON.stringify(report))
 	get_tree().quit.call_deferred()
+
+
+## Compiles every mod script (they only compile inside the game, against its classes).
+func _broken_scripts(dir_path: String) -> Array:
+	var broken: Array = []
+	for file in ResourceLoader.list_directory(dir_path):
+		var path := dir_path.path_join(file)
+		if file.ends_with("/"):
+			broken.append_array(_broken_scripts(path.trim_suffix("/")))
+		elif file.ends_with(".gd") and not path in SCRIPT_EXTENSIONS:  # installed ones now live at the game's path
+			var script: GDScript = load(path)
+			if script == null or not script.can_instantiate():
+				broken.append(path)
+	return broken
+
+
+func _extension_installed(game_path: String) -> bool:
+	var script: Script = load(game_path)
+	return script != null and script.get_base_script() != null and script.can_instantiate()

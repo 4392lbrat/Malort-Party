@@ -25,8 +25,12 @@
 | `CutsceneTest` | 18 | story cutscene | `cutscene_test/` | | 1 |
 | `CutsceneGame02` | 19 | story cutscene | `cutscene_game_02/` | | |
 | `EMPTY` | 20 | sentinel | | | |
+| `SteadyPour` | 21 | STEADY POUR (Malort) | `res://malort/minigames/steady_pour/` | ✓ | |
+| `SlideTheGlass` | 22 | SLIDE THE GLASS (Malort) | `res://malort/minigames/slide_the_glass/` | ✓ | |
 
 The unreleased minigames ship with full code and scenes, so they can be studied or finished as mod content.
+
+Malort's own minigames are appended after `EMPTY` and live in our pack. Each one's rules are in its script header, and their drinking events in `MinigameRules.TEXTS`.
 
 ## Gameplay and drinking hooks
 

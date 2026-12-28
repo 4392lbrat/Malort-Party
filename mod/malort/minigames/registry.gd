@@ -1,0 +1,42 @@
+extends RefCounted
+## Malort minigames' briefing-screen data. The ids, scene paths, names, taglines and whitelist
+## entries live in overrides/autoloads/globals.gd (they are const tables there); this adds the
+## matching Intermission_IconResource entries (icon, briefing text, controls) to the intermission
+## manager when it enters the tree, because those are wired into the game's intermission scene.
+##
+## Text is plain English: tr() returns unknown keys unchanged.
+## Control icons are InputIconMapping.InputAction values: 0 = mouse left, 17 = controller south.
+
+const MINIGAMES: Dictionary = {
+	"SteadyPour": {
+		"icon": "res://malort/minigames/steady_pour/icon.png",
+		"brief": "Hold to pour, let go to stop. One pour per round.\n\nStop closest to the red line without spilling.\nThe tap speeds up the longer you hold, and keeps dripping for a moment after you let go.",
+		"controls": [["POUR (HOLD)", 0, 17]],
+	},
+	"SlideTheGlass": {
+		"icon": "res://malort/minigames/slide_the_glass/icon.png",
+		"brief": "Hold to swing the power meter, let go to slide your glass down the bar.\n\nStop closest to the far edge without going over.\nWet bars slide farther, sticky bars stop short.",
+		"controls": [["CHARGE (HOLD), RELEASE TO SLIDE", 0, 17]],
+	},
+}
+
+
+static func install_briefings(manager: Node) -> void:
+	var resources: Array = manager.minigame_icon_resource_array
+	for key in MINIGAMES:
+		var id: int = Globals.MinigameIdentifier[key]
+		if resources.any(func(r) -> bool: return r.identifier == id):
+			continue  # the array can be shared between instances of the intermission scene
+		var info: Dictionary = MINIGAMES[key]
+		var res := Intermission_IconResource.new()
+		res.identifier = id
+		res.icon_texture = load(info.icon)
+		res.brief_instructions_content_pages.append(info.brief)
+		res.brief_instructions_header_pages.append("LOC_IM_BRIEFING")
+		for control in info.controls:
+			var data := IntermissionControlInputLabelData.new()
+			data.control_text = control[0]
+			data.keyboard_icons.append(control[1])
+			data.controller_icons.append(control[2])
+			res.controls_data.append(data)
+		resources.append(res)

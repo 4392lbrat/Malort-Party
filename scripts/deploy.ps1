@@ -12,11 +12,18 @@ $pck = Join-Path $repo "build\malort.pck"
 if (-not $NoBuild) {
     New-Item -ItemType Directory -Force (Join-Path $repo "build") | Out-Null
     Push-Location (Join-Path $repo "mod")
+    # Scripts that extend game classes (Minigame, the picker...) can't resolve here, so Godot
+    # prints parse errors while packing. They're expected: the pack only stores the scripts, which
+    # compile inside the game. Don't let PowerShell treat that stderr as fatal; the in-game
+    # --malort-selftest is the real check.
+    $ErrorActionPreference = "Continue"
     try {
-        & $Godot --headless --import | Out-Null
-        & $Godot --headless --export-pack "malort_pck" $pck
+        Remove-Item $pck -ErrorAction SilentlyContinue
+        & $Godot --headless --import 2>&1 | Out-Null
+        & $Godot --headless --export-pack "malort_pck" $pck 2>&1 | ForEach-Object { "$_" } |
+            Where-Object { $_ -notmatch "^\s*(at:|GDScript backtrace|\[\d+\])" } | Select-Object -Last 5
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pck)) { throw "Pack export failed" }
-    } finally { Pop-Location }
+    } finally { Pop-Location; $ErrorActionPreference = "Stop" }
 }
 
 $modDir = Join-Path $GameDir "malort"

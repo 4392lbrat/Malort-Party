@@ -1,0 +1,193 @@
+extends Node
+## Test harness for Malort's own minigames (inert unless launched with `-- --malort-minigame-test`).
+## Plays a local session of Steady Pour then Slide the Glass (2 rounds each) with two fake players,
+## pressing the button through BarMinigame.debug_inputs:
+##   ALICE aims for a perfect result every round; BOB overdoes it (spills) or never plays.
+## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
+## (user://malort_shot_*.png) so the scenes can be checked by eye.
+
+const TIMEOUT_MS: int = 6 * 60 * 1000
+const PLAYERS: Dictionary = {-1: "ALICE", 0: "BOB"}
+const ROUNDS: int = 2
+
+var _controller: Node
+var _minigame: Node
+var _log: Array = []
+var _results: Array = []  # {game, round, id, result}
+var _points: Array = []  # {game, round, points}
+var _callouts: Array = []
+var _shots: Array = []
+var _play_started_ms: int = 0
+var _round_seen: Dictionary = {}
+var _start_ms: int
+var _briefing_seen_ms: int = 0
+var _done: bool = false
+
+
+func _ready() -> void:
+	get_parent().drinking.state_shown.connect(_on_drinking_state)
+	get_parent().drinking.give_turn_started.connect(func(_id) -> void: _give_all())
+	get_tree().node_added.connect(_on_node_added)
+	_start_ms = Time.get_ticks_msec()
+	await get_tree().create_timer(12.0).timeout
+	_start_session()
+
+
+func _note(msg: String) -> void:
+	var line := "%6.1fs %s" % [(Time.get_ticks_msec() - _start_ms) / 1000.0, msg]
+	_log.append(line)
+	push_warning("[Malort minigame test] " + line)
+
+
+func _start_session() -> void:
+	_note("starting local session")
+	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	GameManager.custom_game = true
+	GameManager.arcade_game = false
+	GameManager.custom_shuffled = false
+	GameManager.local_game = true
+	Globals.skipping_intro_cutscene = true
+	var playlist: Array[MinigameListResource] = []
+	for key in ["SteadyPour", "SlideTheGlass"]:
+		playlist.append(MinigameListResource.create(Globals.MinigameIdentifier[key], ROUNDS))
+	Globals.session_playlist = playlist
+	PlayerManager.player_presences.clear()
+	var suits := ["red", "blue"]
+	for id in PLAYERS:
+		var p := PlayerPresence.new()
+		p.local = true
+		p.local_main = id == -1
+		p.device_id = id
+		p.network_id = id
+		p.network_name = PLAYERS[id]
+		p.customization = ["tophat" if id == -1 else "", "none", suits[PLAYERS.keys().find(id)]]
+		p.set_local()
+		PlayerManager.player_presences[id] = p
+	get_tree().change_scene_to_file("res://scenes/local_game/local_game.tscn")
+
+
+func _on_node_added(node: Node) -> void:
+	if node is LocalGame:
+		_controller = node
+	elif node is Minigame and node.has_signal("malort_event"):
+		_minigame = node
+		node.ready.connect(_on_minigame_ready.bind(node), CONNECT_ONE_SHOT)
+
+
+func _on_minigame_ready(mg: Node) -> void:
+	mg.state_machine.state_changed.connect(_on_minigame_state.bind(mg))
+	mg.malort_event.connect(func(id, units, reason, give) -> void:
+		_note("event %s %s x%d give=%s" % [PLAYERS.get(id, id), reason, units, give]))
+	mg.player_scores_finalized.connect(func(points: Dictionary) -> void:
+		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
+		_screenshot("%s_r%d_result" % [mg.name, mg.round_number], 1.5)
+		_note("%s round %d points %s" % [mg.name, mg.round_number, points]))
+
+
+func _on_minigame_state(state_name: StringName, mg: Node) -> void:
+	if state_name == &"Play":
+		_play_started_ms = Time.get_ticks_msec()
+		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
+		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
+	elif state_name == &"Finish":
+		for id in PLAYERS:
+			var l: Label3D = mg._station_labels.get(id)
+			_results.append({"game": String(mg.name), "round": mg.round_number, "id": id, "text": l.text if l else ""})
+		_note("%s round %d finished: %s" % [mg.name, mg.round_number, _results.slice(-2).map(func(r): return r.text.replace("\n", " | "))])
+
+
+func _process(_delta: float) -> void:
+	if _done:
+		return
+	if Time.get_ticks_msec() - _start_ms > TIMEOUT_MS:
+		_finish("timeout")
+		return
+	_auto_ready()
+	if is_instance_valid(_minigame) and _minigame.playing:
+		_drive(_minigame)
+
+
+func _auto_ready() -> void:
+	if not (is_instance_valid(_controller) and _controller.is_node_ready()):
+		return
+	var briefing = _controller.intermission_manager.screen_briefing
+	if briefing.brief_controls_container.visible and not briefing.all_ready:
+		var now := Time.get_ticks_msec()
+		if _briefing_seen_ms == 0:
+			_briefing_seen_ms = now
+			_screenshot("briefing_%d" % _shots.size(), 1.5)
+		elif now - _briefing_seen_ms > 3000:
+			for id in PLAYERS:
+				briefing.set_ready_rpc(id, true)
+			_briefing_seen_ms = 0
+	else:
+		_briefing_seen_ms = 0
+
+
+## ALICE: aim for perfect. BOB: hold forever in Steady Pour (spill), never press in Slide the Glass.
+func _drive(mg: Node) -> void:
+	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
+	if mg.name == "SteadyPour":
+		mg.debug_inputs[0] = t > 0.3
+		if t > 0.5 and not mg.is_done(-1):
+			var stop_at: float = mg.params.target - mg.params.drip
+			mg.debug_inputs[-1] = mg._level.get(-1, 0.0) < stop_at - 0.004
+	elif mg.name == "SlideTheGlass":
+		mg.debug_inputs[0] = false
+		if t > 0.5 and not mg.is_done(-1):
+			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
+			var power: float = mg._power.get(-1, 0.0)
+			var holding: bool = mg.debug_inputs.get(-1, false)
+			mg.debug_inputs[-1] = not (holding and power > 0.3 and absf(power - want) < 0.02)
+
+
+func _give_all() -> void:
+	for i in 20:
+		await get_tree().create_timer(0.3).timeout
+		get_parent().drinking._give_input("give")
+
+
+func _on_drinking_state(state: Dictionary) -> void:
+	if state.has("give") or state.has("tally"):
+		if state.get("title", "") == "LAST CALL" and state.has("tally"):
+			await get_tree().create_timer(8.0).timeout
+			_finish("completed")
+		return
+	var texts: Array = state.get("lines", []).map(func(l): return l.text)
+	_callouts.append({"title": state.title, "lines": texts})
+	_note("CALLOUT %s: %s" % [state.title, texts])
+
+
+func _screenshot(name: String, delay: float) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await get_tree().create_timer(delay).timeout
+	var path := "user://malort_shot_%s.png" % name
+	get_viewport().get_texture().get_image().save_png(path)
+	_shots.append(ProjectSettings.globalize_path(path))
+
+
+func _finish(outcome: String) -> void:
+	if _done:
+		return
+	_done = true
+	var texts := str(_results)
+	var calls := str(_callouts)
+	var pour_points := _points.filter(func(p): return p.game == "SteadyPour")
+	var slide_points := _points.filter(func(p): return p.game == "SlideTheGlass")
+	var checks := {
+		"both_games_all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS,
+		"alice_wins_every_round": _points.all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
+		"bob_spills": "SPILLED!" in texts,
+		"bob_never_slid": "NEVER SLID" in texts,
+		"alice_close": _results.filter(func(r): return r.id == -1).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
+		"drink_callouts_for_events": "spilled" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
+	}
+	var passed := outcome == "completed" and not checks.values().has(false)
+	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,
+		"points": _points, "callouts": _callouts, "screenshots": _shots, "log": _log}
+	var f := FileAccess.open("user://malort_minigame_test.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify(report, "  "))
+	f.close()
+	_note("DONE %s passed=%s" % [outcome, passed])
+	get_tree().quit.call_deferred()

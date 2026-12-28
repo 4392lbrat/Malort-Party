@@ -5,6 +5,7 @@ extends SceneTree
 const Rules = preload("res://malort/drinking/rules.gd")
 const Tally = preload("res://malort/drinking/tally.gd")
 const MinigameRules = preload("res://malort/drinking/minigame_rules.gd")
+const Ranking = preload("res://malort/minigames/shared/ranking.gd")
 
 var _failures: int = 0
 
@@ -24,6 +25,7 @@ func _init() -> void:
 	_test_merge()
 	_test_tally()
 	_test_minigame_rules()
+	_test_ranking()
 	print("RESULT: %s (%d failures)" % ["PASS" if _failures == 0 else "FAIL", _failures])
 	quit(1 if _failures else 0)
 
@@ -89,7 +91,8 @@ class FakeDirector:
 
 const WHITELISTED: PackedStringArray = ["ChiselGauntlet", "ExplodingCollarRace", "EscalatorPit",
 	"ManufactureGun", "SmokeBreak", "DiscoDodge", "KnifeAtTheOffice", "TrainRace", "DuckHunt",
-	"GreenPea", "DvdRoomba", "JunkPlatform", "SpineBreaker", "ForkliftCertified", "BurnRecycle"]
+	"GreenPea", "DvdRoomba", "JunkPlatform", "SpineBreaker", "ForkliftCertified", "BurnRecycle",
+	"SteadyPour", "SlideTheGlass"]
 
 
 func _test_minigame_rules() -> void:
@@ -169,3 +172,14 @@ func _test_merge() -> void:
 	var a := Rules.evaluate_minigame([1, 2], [{1: 1, 2: 0}], {1: 1, 2: 0}, "normal")
 	var m := Rules.merge(a, Rules.evaluate_session([1, 2], {1: 9, 2: 3}, "normal"))
 	_check(m[2].finish and m[2].sips == 1 + 2 and m[2].reasons.size() == 3, "merge combines entries")
+
+
+func _test_ranking() -> void:
+	var p := Ranking.score({
+		1: {"error": 0.02, "bust": false}, 2: {"error": 0.10, "bust": false},
+		3: {"error": INF, "bust": true}, 4: {"error": 0.0, "bust": true},
+	})
+	_check(p[1] == 3 and p[2] == 2, "closer beats farther; both beat busts")
+	_check(p[3] == 0 and p[4] == 0, "busts beat nobody, even with a small error")
+	var tie := Ranking.score({1: {"error": 0.05, "bust": false}, 2: {"error": 0.05, "bust": false}})
+	_check(tie[1] == 0 and tie[2] == 0, "ties score the same")
