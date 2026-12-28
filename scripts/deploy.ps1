@@ -1,9 +1,10 @@
 # Builds malort.pck and installs the mod into the game folder.
-#   scripts/deploy.ps1 [-NoBuild] [-GameDir <path>] [-Godot <path>]
+#   scripts/deploy.ps1 [-NoBuild | -BuildOnly] [-GameDir <path>] [-Godot <path>]
 param(
     [string]$GameDir = "C:\Program Files (x86)\Steam\steamapps\common\party project\Machine Party_Windows",
     [string]$Godot = "$PSScriptRoot\..\..\tools\godot-4.5.2\Godot_v4.5.2-stable_win64_console.exe",
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [switch]$BuildOnly  # build build\malort.pck without installing it
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path "$PSScriptRoot\..").Path
@@ -25,6 +26,7 @@ if (-not $NoBuild) {
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pck)) { throw "Pack export failed" }
     } finally { Pop-Location; $ErrorActionPreference = "Stop" }
 }
+if ($BuildOnly) { return }
 
 $modDir = Join-Path $GameDir "malort"
 New-Item -ItemType Directory -Force $modDir | Out-Null

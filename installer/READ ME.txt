@@ -1,0 +1,41 @@
+MALORT PARTY {VERSION}
+A drinking-game mod for Machine Party, with three new minigames.
+Drink responsibly.
+
+
+INSTALL (about a minute)
+
+1. You need Machine Party installed from Steam. Close the game if it's open.
+
+2. Right-click the zip file you downloaded and choose "Extract All...", then "Extract".
+   (Don't run anything from inside the zip: it has to be extracted first.)
+
+3. Open the extracted folder and double-click "Install Malort Party".
+
+   If a blue "Windows protected your PC" box appears, click "More info", then "Run anyway".
+   If Windows asks whether to allow changes, click "Yes".
+
+4. A message says when it's done. Start Machine Party from Steam as usual.
+   The main menu should say "MALORT PARTY v{VERSION}" at the top.
+
+
+PLAYING
+
+- Couch play: just play. The drinking rules show up during and between minigames.
+- Online: EVERYONE in the lobby needs Malort Party {VERSION} installed, the same version.
+  Players without it (or with another version) won't be able to join.
+- F7 shows the drinking rules. F8 on the main menu changes how much you drink.
+
+
+UNINSTALL
+
+Close the game, then double-click "Uninstall Malort Party" in the same folder.
+Machine Party goes back to normal.
+
+
+IF SOMETHING GOES WRONG
+
+- "Couldn't find Machine Party": pick the game folder when asked. To find it, in Steam
+  right-click Machine Party > Manage > Browse local files.
+- The main menu doesn't say MALORT PARTY: run "Install Malort Party" again with the game closed.
+- The game breaks after a Steam update: run "Uninstall Malort Party" and ask for a new version.

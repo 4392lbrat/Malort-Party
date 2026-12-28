@@ -31,7 +31,9 @@ mod/          Godot 4.5.2 project → build/malort.pck. Shipped code lives under
                 drinking/  minigames/  patches/ (script extensions)  debug/ (test harnesses, inert without flags)
               mod/tests/ and mod/tools/ (icon generator) are excluded from the pack
 overrides/    full copies of game scripts we must replace (currently only autoloads/globals.gd)
-scripts/      deploy.ps1, uninstall.ps1
+scripts/      deploy.ps1, uninstall.ps1, package.ps1 (player zip)
+installer/    what players get: .bat launchers, installer.ps1 (finds Steam libraries, writes the same
+              files as deploy.ps1, keeps another mod's override.cfg), READ ME.txt
 ```
 
 **Changing a game script without copying it: script extensions** (verified with the minigame picker). A mod script `extends "res://<game script>.gd"` and overrides only what it needs; it can call `super(...)`. `Malort._init()` loads each one in `SCRIPT_EXTENSIONS` and calls `take_over_path(<game path>)`, so scenes loaded afterwards instantiate ours. This only works for scenes that haven't been loaded yet, which covers everything after the main menu. An overridden `@rpc` method must repeat its `@rpc` annotation. Elsewhere in mod code, **don't test a taken-over class with `is`** (e.g. `node is Intermission_GamePicker`): it broke the whole function it was in, with no error printed. Duck-type instead (`node.has_method("setup_icons_from_data_rpc")`).
