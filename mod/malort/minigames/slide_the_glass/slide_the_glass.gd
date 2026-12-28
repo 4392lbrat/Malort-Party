@@ -17,9 +17,18 @@ const SURFACES := [
 	{"slick": 1.12, "text": "WET BAR  -  GLASSES SLIDE FARTHER"},
 ]
 
+const SND_CHARGE := AUDIO + "charge_loop.ogg"
+const SND_SCRAPE := AUDIO + "scrape.ogg"
+const SND_GRAB := [AUDIO + "glass_clink_1.ogg", AUDIO + "glass_clink_2.ogg"]
+const SND_STOP := [AUDIO + "glass_down_1.ogg", AUDIO + "glass_down_2.ogg", AUDIO + "glass_down_3.ogg"]
+const SND_SMASH := [AUDIO + "glass_smash_1.ogg", AUDIO + "glass_smash_2.ogg", AUDIO + "glass_smash_3.ogg"]
+const LEAN := 30.0  # degrees, over the bar while charging
+
 var _charge: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
 var _power: Dictionary = {}  # id -> meter value on screen
+var _charging: Dictionary = {}  # id -> the charge sound (every peer, while the meter runs)
 var _glass: Dictionary = {}  # id -> Node3D
+var _grip: Dictionary = {}  # id -> behind the glass, where the bartender's hand goes
 var _meter: Dictionary = {}  # id -> Node3D pivot scaled by power
 var _lane_z: Dictionary = {}
 
@@ -60,15 +69,20 @@ func build_station(index: int, id: int, presence) -> void:
 	box(root, Vector3(0.04, 0.005, 0.7), Vector3(EDGE_X - 0.02, COUNTER_Y + 0.003, 0), material(Color(1.0, 0.15, 0.1), 1.0, 1.5))
 	for f in [0.25, 0.5, 0.75]:  # faint distance marks
 		box(root, Vector3(0.02, 0.004, 0.5), Vector3(START_X + REACH * f, COUNTER_Y + 0.002, 0), material(Color(0.5, 0.4, 0.3)))
-	character(root, presence, Vector3(START_X - 0.6, 0, 0), 90.0)
+	bartender(root, id, presence, Vector3(START_X - 0.45, 0, -0.12), 90.0)  # close enough to reach the glass
 	var glass := Node3D.new()
 	glass.position = Vector3(START_X, COUNTER_Y, 0)
 	root.add_child(glass)
+	var grip := Node3D.new()
+	grip.position = Vector3(-0.08, GLASS_H * 0.45, 0)
+	glass.add_child(grip)
+	_grip[id] = grip
 	cylinder(glass, 0.075, GLASS_H, Vector3(0, GLASS_H / 2.0, 0), material(Color(0.85, 0.95, 1.0), 0.3), 0.09)
 	cylinder(glass, 0.068, GLASS_H * 0.7, Vector3(0, GLASS_H * 0.35 + 0.005, 0), material(Color(0.86, 0.8, 0.38), 0.9, 0.15), 0.08)
 	_glass[id] = glass
-	# Power meter: a frame by the start, filled in the player's colour.
-	var meter_base := Vector3(START_X - 0.25, COUNTER_Y, 0.22)
+	# Power meter: a frame on the near edge beside the start (clear of the bartender), filled in the
+	# player's colour.
+	var meter_base := Vector3(START_X + 0.25, COUNTER_Y, 0.28)
 	box(root, Vector3(0.12, 0.82, 0.03), meter_base + Vector3(0, 0.41, -0.02), material(Color(0.35, 0.33, 0.3)))
 	var pivot := Node3D.new()
 	pivot.position = meter_base + Vector3(0, 0.01, 0)
@@ -100,6 +114,7 @@ func update_player(id: int, pressed: bool, delta: float) -> void:
 	if not _charge.has(id):
 		if pressed:
 			_charge[id] = 0.0
+			_start_charge(id)
 		return
 	if pressed:
 		_charge[id] += delta
@@ -111,8 +126,20 @@ func update_player(id: int, pressed: bool, delta: float) -> void:
 
 
 func on_live_value(id: int, value) -> void:
+	if not _charging.has(id):
+		_start_charge(id)
 	_power[id] = float(value)
 	_show_meter(id)
+
+
+## Every peer, when a player starts charging: lean over the bar, hand on the glass, meter hum.
+func _start_charge(id: int) -> void:
+	if _charging.has(id) or not _glass.has(id):
+		return
+	_charging[id] = sfx_loop(SND_CHARGE, _glass[id], -14.0, 0.6)
+	sfx(SND_GRAB, _glass[id], -6.0)
+	rigs[id].lean(LEAN)
+	rigs[id].reach("R", _grip[id], 0.2)
 
 
 func force_finish(id: int) -> Dictionary:
@@ -140,17 +167,35 @@ func on_result(id: int, result: Dictionary) -> void:
 	if not _glass.has(id):
 		return
 	var glass: Node3D = _glass[id]
+	var rig: Node = rigs[id]
+	stop_sound(_charging.get(id))
+	_charging[id] = null  # stays set: a late live value mustn't restart the charge
 	var distance: float = result.get("distance", 0.0)
 	if distance <= 0.0:
+		rig.release()
+		rig.lean(0.0)
+		react(id, MISS_REACTION)
 		return
+	# The push: the hand rides the glass for a moment, then lets go and straightens up.
+	get_tree().create_timer(0.15).timeout.connect(rig.release.bind("R", 0.3))
+	rig.lean(0.0, 0.6)
 	var tween := create_tween()
 	var travel := minf(distance, REACH + 0.12)  # a glass past the edge tips off just beyond it
-	tween.tween_property(glass, "position:x", START_X + travel, 0.6 + 0.45 * sqrt(travel)) \
+	var slide_s := 0.6 + 0.45 * sqrt(travel)
+	var scrape := sfx(SND_SCRAPE, glass, -4.0, float(params.get("slick", 1.0)))
+	tween.tween_property(glass, "position:x", START_X + travel, slide_s) \
 		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.parallel().tween_property(scrape, "volume_db", -24.0, slide_s).set_ease(Tween.EASE_IN)
+	tween.tween_callback(stop_sound.bind(scrape, 0.1))
 	if result.bust:
 		tween.tween_property(glass, "rotation_degrees:z", -100.0, 0.25)
 		tween.parallel().tween_property(glass, "position:y", 0.05, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tween.tween_callback(sfx.bind(SND_SMASH, glass, 0.0, 1.0))
 		tween.tween_property(glass, "scale", Vector3(1.6, 0.05, 1.6), 0.08)
+		react(id, BUST_REACTION, slide_s + 0.4)
+		return
+	tween.tween_callback(sfx.bind(SND_STOP, glass, -4.0, 1.0))
+	react(id, PERFECT_REACTION if result.error < PERFECT else OK_REACTION, slide_s)
 
 
 func result_events(_id: int, result: Dictionary) -> Array:
@@ -164,3 +209,6 @@ func result_events(_id: int, result: Dictionary) -> Array:
 func _show_meter(id: int) -> void:
 	if _meter.has(id):
 		_meter[id].scale.y = maxf(_power[id] * 0.8, 0.001)
+	var hum = _charging.get(id)
+	if is_instance_valid(hum):
+		hum.pitch_scale = 0.6 + 1.2 * _power[id]

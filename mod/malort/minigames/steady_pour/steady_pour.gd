@@ -13,6 +13,12 @@ const SPILL_AT := 1.0
 const AUTO_STOP := 1.15  # holding past this ends the pour anyway
 const DRIP_SECONDS := 0.8
 
+const SND_POUR := AUDIO + "pour_loop.ogg"
+const SND_DRIP := AUDIO + "drip.ogg"
+const SND_SPLASH := [AUDIO + "splash_1.ogg", AUDIO + "splash_2.ogg", AUDIO + "splash_3.ogg"]
+const SND_TAP_ON := "res://minigames/burn_recycle/audio/pull lever1.ogg"
+const SND_TAP_OFF := "res://minigames/burn_recycle/audio/pull lever2.ogg"
+
 var _held: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
 var _level: Dictionary = {}  # id -> fill level on screen (1.0 = brim)
 var _liquid: Dictionary = {}  # id -> Node3D pivot scaled to the level
@@ -20,6 +26,10 @@ var _stream: Dictionary = {}  # id -> MeshInstance3D, visible while pouring
 var _puddle: Dictionary = {}
 var _ring: Dictionary = {}
 var _handle: Dictionary = {}
+var _grip: Dictionary = {}  # id -> the top of the tap handle, where the bartender's hand goes
+var _pouring: Dictionary = {}  # id -> the tap is open (on screen)
+var _spilled: Dictionary = {}  # id -> the splash has played
+var _pour_sound: Dictionary = {}  # id -> the looping pour while the tap is open
 var _liquid_mat: StandardMaterial3D
 
 
@@ -64,7 +74,7 @@ func build_station(index: int, id: int, presence) -> void:
 	root.name = "Station%d" % id
 	root.position = Vector3((index - (player_ids.size() - 1) / 2.0) * SPACING, 0, 0)
 	stations.add_child(root)
-	character(root, presence, Vector3(0, 0, -0.75))
+	bartender(root, id, presence, Vector3(0, 0, -0.5))  # close enough to reach the tap
 	# The tap: a column beside the glass (clear of the bartender's face), its spout over the glass.
 	var chrome := material(Color(0.55, 0.57, 0.62))
 	box(root, Vector3(0.07, TAP_Y - COUNTER_Y, 0.07), Vector3(-0.2, (TAP_Y + COUNTER_Y) / 2.0, 0.02), chrome)
@@ -75,6 +85,10 @@ func build_station(index: int, id: int, presence) -> void:
 	root.add_child(handle_pivot)
 	box(handle_pivot, Vector3(0.035, 0.16, 0.035), Vector3(0, 0.08, 0), material(suit_color(presence)))
 	_handle[id] = handle_pivot
+	var grip := Node3D.new()
+	grip.position = Vector3(0, 0.14, 0)
+	handle_pivot.add_child(grip)
+	_grip[id] = grip
 	# The glass, its contents and the line.
 	var glass_base := Vector3(0, COUNTER_Y, 0.02)
 	cylinder(root, GLASS_R * 0.85, GLASS_H, glass_base + Vector3(0, GLASS_H / 2.0, 0), material(Color(0.85, 0.95, 1.0), 0.22), GLASS_R)
@@ -162,15 +176,29 @@ func evaluate_result(_id: int, raw: Dictionary) -> Dictionary:
 
 
 func on_result(id: int, result: Dictionary) -> void:
-	if not _level.has(id) or not result.has("level"):
+	if not _level.has(id):
+		return
+	if not result.has("level"):  # never submitted (TOO SLOW)
+		_set_pouring(id, false)
+		react(id, MISS_REACTION)
 		return
 	# The drip: the tap trickles on while the level settles at its final height.
 	var start: float = _level[id]
 	_set_pouring(id, false)
 	_stream[id].visible = result.level > start
+	if result.level > start:
+		sfx(SND_DRIP, _liquid[id], -6.0)
 	var tween := create_tween()
 	tween.tween_method(_set_level.bind(id), start, float(result.level), DRIP_SECONDS)
 	tween.tween_callback(_stop_stream.bind(id))
+	var reaction := OK_REACTION
+	if result.bust:
+		reaction = BUST_REACTION
+	elif result.error < PERFECT:
+		reaction = PERFECT_REACTION
+	elif float(result.level) <= 0.0:
+		reaction = MISS_REACTION
+	react(id, reaction, DRIP_SECONDS)
 
 
 func _set_level(level: float, id: int) -> void:
@@ -192,10 +220,23 @@ func result_events(_id: int, result: Dictionary) -> Array:
 
 func _set_pouring(id: int, on: bool) -> void:
 	if _handle.has(id):
-		_handle[id].rotation_degrees.x = 35.0 if on else 0.0
+		_handle[id].rotation_degrees.x = -35.0 if on else 0.0  # pulled toward the bartender
 	if _stream.has(id):
 		_stream[id].visible = on
 		_show_level(id)
+	if on == _pouring.get(id, false) or not _handle.has(id):
+		return
+	_pouring[id] = on
+	var rig: Node = rigs.get(id)
+	if on:
+		rig.reach("R", _grip[id], 0.12)
+		sfx(SND_TAP_ON, _handle[id], -8.0)
+		_pour_sound[id] = sfx_loop(SND_POUR, _liquid[id], -4.0)
+	else:
+		rig.release("R", 0.3)
+		sfx(SND_TAP_OFF, _handle[id], -10.0)
+		stop_sound(_pour_sound.get(id), 0.12)
+		_pour_sound.erase(id)
 
 
 func _show_level(id: int) -> void:
@@ -204,6 +245,11 @@ func _show_level(id: int) -> void:
 	var level: float = _level[id]
 	_liquid[id].scale.y = maxf(minf(level, SPILL_AT) * GLASS_H, 0.001)
 	var spill := maxf(level - SPILL_AT, 0.0)
+	if spill > 0.0 and not _spilled.has(id):
+		_spilled[id] = true
+		sfx(SND_SPLASH, _liquid[id], -2.0)
+	if _pour_sound.has(id):  # a filling glass rings higher
+		_pour_sound[id].pitch_scale = 0.85 + 0.35 * clampf(level, 0.0, 1.0)
 	_puddle[id].scale = Vector3.ONE * minf(0.1 + spill * 1.2, 0.3) if spill > 0.0 else Vector3(0.001, 1, 0.001)
 	_puddle[id].scale.y = 1.0
 	# The stream runs from the spout down to the liquid surface.

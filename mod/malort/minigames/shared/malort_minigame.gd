@@ -24,6 +24,12 @@ const PLAYER_MARKER_STATE := "res://minigames/shared/states/player_marker_state.
 const FINISH_STATE := "res://malort/minigames/shared/finish_state.gd"
 const VIGNETTE_SHADER := "res://shaders/vignette.gdshader"
 const POSTERIZE_SHADER := "res://shaders/posterization.gdshader"
+const Rig = preload("res://malort/minigames/shared/rig.gd")
+
+## Our own sounds (CC0, see audio/CREDITS.md); the game's are used by their res:// paths.
+const AUDIO := "res://malort/audio/"
+const SFX_BUS := &"MINIGAME_SFX"  # the game mutes it when a round ends
+const SFX_UNIT_SIZE := 12.0  # metres before a sound fades with distance (our cameras are 3-13 m away)
 
 const SUIT_COLORS := {
 	"red": Color(0.85, 0.25, 0.22), "blue": Color(0.3, 0.5, 0.9), "green": Color(0.35, 0.75, 0.35),
@@ -35,6 +41,8 @@ const CHARACTER_SCALE := 0.42
 ## Set by subclasses.
 var play_seconds: float = 12.0
 var results_seconds: float = 4.0
+var ambience_sound: String = ""  # looped quietly from the round screen on
+var ambience_db: float = -16.0
 
 var player_ids: Array = []  # sorted, so every peer lays the world out the same way
 var params: Dictionary = {}  # this round's parameters, chosen by the host
@@ -105,8 +113,11 @@ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}
 	state_machine.transition_to_rpc.rpc(&"Round", {"round": _round_number, "total": _total_rounds})
 
 
+## Called on every peer by the shared Round state.
 func fade_in_ambience() -> void:
-	pass  # called by the shared Round state; we have no ambience tracks
+	if ambience_sound != "":
+		var player := sfx_loop(ambience_sound, null, -50.0)
+		create_tween().tween_property(player, "volume_db", ambience_db, 3.0)
 
 
 func cleanup() -> void:
@@ -253,6 +264,7 @@ func label(parent: Node, text: String, pos: Vector3, pixel_size: float = 0.003, 
 
 
 ## The game's character in the player's cosmetics, playing its idle loop. yaw 0 faces +Z (the camera).
+## Its "Rig" child (rig.gd, see rig_of) animates it.
 func character(parent: Node, presence, pos: Vector3, yaw_degrees: float = 0.0) -> Node3D:
 	var model: Node3D = load(CHARACTER_SCENE).instantiate()
 	var skeleton: Node = model.get_node("Armature/Skeleton3D")
@@ -268,15 +280,66 @@ func character(parent: Node, presence, pos: Vector3, yaw_degrees: float = 0.0) -
 		assigner.assign_hat(c[0])
 		assigner.assign_glasses(c[1])
 		assigner.assign_suit_color(c[2])
-	var anim: AnimationPlayer = model.get_node_or_null("AnimationPlayer")
-	if anim and anim.has_animation("standing idle"):
-		anim.animation_finished.connect(func(_n) -> void: anim.play(anim.assigned_animation))
-		anim.play("standing idle")
-		anim.seek(randf() * anim.current_animation_length)
+	var rig: Node = Rig.new()
+	rig.name = "Rig"
+	model.add_child(rig)
+	rig.setup(model)
 	return model
 
 
+func rig_of(model: Node3D) -> Node:
+	return model.get_node("Rig")
+
+
+## Every peer: a one-shot sound. sound: a path, or an Array of paths (one at random). at: a Node3D
+## (the sound follows it), a world position, or null (not positional).
+func sfx(sound, at = null, volume_db: float = 0.0, pitch: float = 1.0) -> Node:
+	var player := _sound_player(sound, at, volume_db, pitch * randf_range(0.95, 1.05))
+	player.finished.connect(player.queue_free)
+	player.play()
+	return player
+
+
+## Every peer: a sound that loops until stop_sound() (or its parent goes). Same arguments as sfx().
+func sfx_loop(sound, at = null, volume_db: float = 0.0, pitch: float = 1.0) -> Node:
+	var player := _sound_player(sound, at, volume_db, pitch)
+	if player.stream is AudioStreamOggVorbis:
+		player.stream.loop = true  # we only loop our own files, so changing the shared resource is fine
+	player.play()
+	return player
+
+
+## Fade a sound out and free it. Safe on one that's already gone.
+func stop_sound(player: Node, seconds: float = 0.15) -> void:
+	if not is_instance_valid(player) or player.is_queued_for_deletion():
+		return
+	var tween := player.create_tween()
+	tween.tween_property(player, "volume_db", -50.0, maxf(seconds, 0.01))
+	tween.tween_callback(player.queue_free)
+
+
 # --- Internals -------------------------------------------------------------------------------
+
+func _sound_player(sound, at, volume_db: float, pitch: float) -> Node:
+	var path: String = sound.pick_random() if sound is Array else sound
+	var player: Node
+	if at == null:
+		player = AudioStreamPlayer.new()
+		add_child(player)
+	else:
+		player = AudioStreamPlayer3D.new()
+		player.unit_size = SFX_UNIT_SIZE
+		if at is Node3D:
+			at.add_child(player)
+		else:
+			add_child(player)  # the minigame root isn't a Node3D, so this position is a world position
+			player.position = at
+	player.stream = load(path)
+	player.bus = SFX_BUS
+	player.volume_db = volume_db
+	player.pitch_scale = pitch
+	return player
+
 
 func _mesh(parent: Node, mesh: Mesh, pos: Vector3, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()

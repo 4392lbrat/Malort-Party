@@ -1,0 +1,313 @@
+extends Node
+## Animates one game character built by malort_minigame.character() (it's the model's "Rig" child).
+## Purely cosmetic: every peer drives its own copy from state it already has, so nothing here syncs.
+##   set_base()   the loop to play when nothing else is (idle, running)
+##   action()     a one-shot borrowed from the game's other minigames (flinch, death)
+##   reach()      put a hand on something (IK: SkeletonIK3D, as the game's own minigames do)
+##   throw(), cheer(), facepalm(), hands_up(), shake_head(), lean(): moves built from the above
+##
+## Skeleton space on this character: +X forward, +Y up, +Z the character's right; about 4.4 units
+## tall with the hips at the origin. Arms are short: a hand reaches ~0.5 m from the shoulder.
+
+const BoneNudge = preload("res://malort/minigames/shared/bone_nudge.gd")
+
+const DUCK_GLB := "res://minigames/duck_hunt/models/anim_duck animations2/anim_duck animations2.glb"
+## Borrowed animations (they target Armature/Skeleton3D, like our character): name -> an Animation
+## resource path, or [scene path, animation name inside it].
+const BORROWED := {
+	"flinch": [DUCK_GLB, "hit impact"],
+	"run_hurt": "res://minigames/duck_hunt/animations/duck animations/running_injured.res",
+	"die_standing": "res://minigames/chisel_gauntlet_multiplayer/animations/death shot1.res",
+	"die_running": "res://minigames/duck_hunt/animations/duck animations/running_injured_death.res",
+}
+const LIBRARY := "malort"
+const BLEND := 0.2
+## Where elbows point while a hand is placed by IK (skeleton space): back and out.
+const ELBOWS := {"R": Vector3(-1.0, 1.0, 1.2), "L": Vector3(-1.0, 1.0, -1.2)}
+
+static var _borrowed_cache: Dictionary = {}  # name -> Animation
+
+var model: Node3D
+var anim: AnimationPlayer
+var skeleton: Skeleton3D
+
+var _base := "standing idle"
+var _base_speed := 1.0
+var _action := ""  # the one-shot playing, or ""
+var _action_token := 0
+var _action_timed := false  # the action ends on a timer, not at its end
+var _final := false  # a pose that stays for good (death)
+var _model_y := 0.0
+var _nudge: SkeletonModifier3D
+var _nudge_tweens: Dictionary = {}  # bone index -> Tween
+var _ik: Dictionary = {}  # side ("L"/"R") -> SkeletonIK3D
+var _ik_marker: Dictionary = {}  # side -> Node3D the IK follows (world space)
+var _ik_goal: Dictionary = {}  # side -> [Node3D or Vector3, in skeleton space?]
+var _ik_tweens: Dictionary = {}
+var _hands: Dictionary = {}  # side -> BoneAttachment3D
+var _reaction_token := 0
+
+
+func setup(character_model: Node3D) -> void:
+	model = character_model
+	_model_y = model.position.y
+	anim = model.get_node_or_null("AnimationPlayer")
+	skeleton = model.get_node("Armature/Skeleton3D")
+	_nudge = BoneNudge.new()
+	_nudge.name = "Nudge"
+	skeleton.add_child(_nudge)  # before any IK, so hands still land where they aim
+	if anim and anim.has_animation(_base):
+		anim.animation_finished.connect(_on_finished)
+		anim.play(_base)
+		anim.seek(randf() * anim.current_animation_length)
+
+
+# --- Animations ------------------------------------------------------------------------------
+
+## The loop to play whenever no action is. Cheap to call every frame.
+func set_base(anim_name: String, speed: float = 1.0, blend: float = BLEND) -> void:
+	if anim == null:
+		return
+	var resolved := _resolve(anim_name)
+	_base_speed = speed
+	if _final or _action != "":
+		_base = resolved
+		return
+	if resolved != _base or anim.assigned_animation != resolved:
+		_base = resolved
+		anim.play(_base, blend)
+	anim.speed_scale = speed
+
+
+## Play a one-shot, then go back to the base loop. hold > 0: go back after that many seconds instead
+## (for single-pose animations). stay: keep its last frame for good (deaths).
+func action(anim_name: String, speed: float = 1.0, blend: float = 0.1, hold: float = 0.0, stay: bool = false) -> void:
+	if anim == null or _final:
+		return
+	_action = _resolve(anim_name)
+	_action_token += 1
+	_action_timed = hold > 0.0
+	_final = stay
+	anim.play(_action, blend)
+	anim.speed_scale = speed
+	if _action_timed and not stay:
+		get_tree().create_timer(hold).timeout.connect(_end_action.bind(_action_token))
+
+
+## True while an action plays (a throw...), so callers don't cut it off.
+func busy() -> bool:
+	return _action != ""
+
+
+func _end_action(token: int) -> void:
+	if token == _action_token and not _final:
+		_action = ""
+		anim.play(_base, BLEND)
+		anim.speed_scale = _base_speed
+
+
+func _on_finished(anim_name: StringName) -> void:
+	if _final:
+		return
+	if anim_name == _action:
+		if not _action_timed:
+			_end_action(_action_token)
+	elif anim_name == _base and _action == "":
+		anim.play(_base)  # the game's own loops aren't marked as loops
+
+
+func _resolve(anim_name: String) -> String:
+	if anim.has_animation(anim_name):
+		return anim_name
+	var key := LIBRARY + "/" + anim_name
+	if not anim.has_animation(key):
+		if not anim.has_animation_library(LIBRARY):
+			anim.add_animation_library(LIBRARY, AnimationLibrary.new())
+		anim.get_animation_library(LIBRARY).add_animation(anim_name, borrowed(anim_name))
+	return key
+
+
+static func borrowed(anim_name: String) -> Animation:
+	if not _borrowed_cache.has(anim_name):
+		var source = BORROWED[anim_name]
+		if source is String:
+			_borrowed_cache[anim_name] = load(source)
+		else:
+			var scene: Node = load(source[0]).instantiate()
+			var player: AnimationPlayer = scene.find_child("AnimationPlayer", true, false)
+			_borrowed_cache[anim_name] = player.get_animation(source[1])
+			scene.free()
+	return _borrowed_cache[anim_name]
+
+
+# --- Hands -----------------------------------------------------------------------------------
+
+## A node that follows a hand, for holding things. Children are scaled with the character: give
+## them scale 1 / the model's scale to keep their size.
+func hand(side: String = "R") -> Node3D:
+	if not _hands.has(side):
+		var attach := BoneAttachment3D.new()
+		attach.bone_name = "hand." + side
+		skeleton.add_child(attach)
+		_hands[side] = attach
+	return _hands[side]
+
+
+## Put a hand on target (a Node3D to follow, or a world point) over `seconds`.
+func reach(side: String, target, seconds: float = 0.15, elbow: Vector3 = Vector3.INF) -> void:
+	_reach(side, [target, false], seconds, elbow)
+
+
+## Let go: the hand goes back to the animation.
+func release(side: String = "", seconds: float = 0.25) -> void:
+	for s in (["L", "R"] if side == "" else [side]):
+		if _ik.has(s):
+			_ik_weight(s, 0.0, seconds)
+
+
+func _reach(side: String, goal: Array, seconds: float, elbow: Vector3) -> void:
+	var ik := _get_ik(side)
+	ik.magnet = ELBOWS[side] if elbow == Vector3.INF else elbow
+	_ik_goal[side] = goal
+	_update_marker(side)
+	_ik_weight(side, 1.0, seconds)
+
+
+func _get_ik(side: String) -> SkeletonIK3D:
+	if not _ik.has(side):
+		var marker := Node3D.new()
+		marker.name = "Reach" + side
+		marker.top_level = true
+		model.add_child(marker)
+		_ik_marker[side] = marker
+		var ik := SkeletonIK3D.new()
+		ik.name = "IK" + side
+		ik.root_bone = "upper_arm." + side
+		ik.tip_bone = "hand." + side
+		ik.override_tip_basis = false
+		ik.use_magnet = true
+		ik.influence = 0.0
+		skeleton.add_child(ik)
+		ik.target_node = ik.get_path_to(marker)
+		ik.start()
+		_ik[side] = ik
+	return _ik[side]
+
+
+func _ik_weight(side: String, weight: float, seconds: float) -> void:
+	var ik: SkeletonIK3D = _ik[side]
+	if _ik_tweens.has(side):
+		_ik_tweens[side].kill()
+	var tween := create_tween()
+	tween.tween_property(ik, "influence", weight, maxf(seconds, 0.01)).set_trans(Tween.TRANS_SINE)
+	_ik_tweens[side] = tween
+	if weight <= 0.0:
+		tween.tween_callback(_ik_goal.erase.bind(side))
+
+
+func _update_marker(side: String) -> void:
+	var goal: Array = _ik_goal[side]
+	var marker: Node3D = _ik_marker[side]
+	if goal[0] is Node3D:
+		if is_instance_valid(goal[0]):
+			marker.global_position = goal[0].global_position
+	elif goal[1]:
+		marker.global_position = skeleton.global_transform * (goal[0] as Vector3)
+	else:
+		marker.global_position = goal[0]
+
+
+func _process(_delta: float) -> void:
+	for side in _ik_goal:
+		_update_marker(side)
+
+
+# --- Reactions -------------------------------------------------------------------------------
+
+## Both arms up. seconds <= 0: keep them up until release().
+func hands_up(seconds: float = 0.0) -> void:
+	_reaction_token += 1
+	for side in ["L", "R"]:
+		var z := 0.75 if side == "R" else -0.75
+		_reach(side, [Vector3(0.35, 3.05, z), true], 0.18, Vector3(0.0, 2.0, z * 2.4))
+	if seconds > 0.0:
+		get_tree().create_timer(seconds).timeout.connect(_end_reaction.bind(_reaction_token))
+
+
+## An overhand throw with the right arm: wind up behind the head, snap forward, let go.
+func throw() -> void:
+	_reaction_token += 1
+	_reach("R", [Vector3(-0.5, 2.8, 0.9), true], 0.08, Vector3(-1.0, 2.0, 1.6))
+	get_tree().create_timer(0.1).timeout.connect(_throw_release.bind(_reaction_token))
+	get_tree().create_timer(0.35).timeout.connect(_end_reaction.bind(_reaction_token))
+
+
+func _throw_release(token: int) -> void:
+	if token == _reaction_token:
+		_reach("R", [Vector3(1.6, 2.2, 0.5), true], 0.09, Vector3(0.0, 1.0, 1.6))
+
+
+## Arms up and a couple of hops.
+func cheer() -> void:
+	hands_up(1.7)
+	hop(3)
+
+
+## A hand to the face, head down.
+func facepalm() -> void:
+	_reaction_token += 1
+	_reach("R", [Vector3(0.45, 2.1, 0.12), true], 0.2, Vector3(1.0, 1.0, 1.0))
+	nudge("head", Vector3(0, 0, -20), 0.25)
+	nudge("spine", Vector3(0, 0, -8), 0.25)
+	get_tree().create_timer(1.6).timeout.connect(_end_reaction.bind(_reaction_token))
+
+
+func _end_reaction(token: int) -> void:
+	if token != _reaction_token:
+		return
+	release()
+	nudge("head", Vector3.ZERO, 0.3)
+	nudge("spine", Vector3.ZERO, 0.3)
+
+
+func hop(count: int = 2, height: float = 0.07) -> void:
+	var tween := create_tween()
+	for i in count:
+		tween.tween_property(model, "position:y", _model_y + height, 0.13).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tween.tween_property(model, "position:y", _model_y, 0.13).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+
+
+func shake_head(seconds: float = 0.9, degrees: float = 28.0) -> void:
+	var bone := skeleton.find_bone("head")
+	_kill_nudge(bone)
+	var tween := create_tween()
+	tween.tween_method(func(x: float) -> void:
+		_nudge.offsets[bone] = Vector3(0, sin(x * TAU * 3.0) * deg_to_rad(degrees) * (1.0 - x), 0), 0.0, 1.0, seconds)
+	_nudge_tweens[bone] = tween
+
+
+## Bend forward from the spine (negative = back).
+func lean(degrees: float, seconds: float = 0.25) -> void:
+	nudge("spine", Vector3(0, 0, -degrees * 0.6), seconds)
+	nudge("chest", Vector3(0, 0, -degrees * 0.4), seconds)
+
+
+## Ease a bone's extra rotation (degrees, in its own axes) to a value.
+func nudge(bone_name: String, degrees: Vector3, seconds: float = 0.2) -> void:
+	var bone := skeleton.find_bone(bone_name)
+	if bone < 0:
+		return
+	_kill_nudge(bone)
+	var tween := create_tween()
+	tween.tween_method(_set_nudge.bind(bone), _nudge.offsets.get(bone, Vector3.ZERO), degrees * (PI / 180.0),
+		maxf(seconds, 0.01)).set_trans(Tween.TRANS_SINE)
+	_nudge_tweens[bone] = tween
+
+
+func _set_nudge(value: Vector3, bone: int) -> void:
+	_nudge.offsets[bone] = value
+
+
+func _kill_nudge(bone: int) -> void:
+	if _nudge_tweens.has(bone):
+		_nudge_tweens[bone].kill()

@@ -72,6 +72,7 @@ The minigame's own `StateMachine` (child node named `StateMachine`) runs `Empty 
 4. **Players** don't have to be spawned nodes. Every peer can build the same visuals from `PlayerManager.player_presences` (sorted ids), which avoids a `MultiplayerSpawner`.
 5. **Character**:
    - The game's model is `res://minigames/exploding_collar_race/models/main character2/main character2.glb`. It is about 4.4 units tall, faces -Z, and has the animations `standing idle`, `running` and `tpose`.
+   - Other minigames' animations play on it when their tracks target `Armature/Skeleton3D:<bone>`, and most do. `standing_at_cart*` (`armature scientist`) and `lobby_scene_pose*` (`Armature_001`) don't.
    - For cosmetics, add `res://modules/character_customization/customization_assigner_instance.tscn` under its `Armature/Skeleton3D`, with `character_mesh` set to `character mesh`. Then call `assign_hat`, `assign_glasses` and `assign_suit_color` with `presence.customization`.
 6. **Input**:
    - Use `DynamicInput.is_action_pressed(presence.device_id, "action_1")` for players this peer controls: all of them in local play, only your own online.
@@ -82,5 +83,8 @@ The minigame's own `StateMachine` (child node named `StateMachine`) runs `Empty 
 - `malort_minigame.gd`: the common base (state machine, round params, timer, scoring, helpers).
 - `bar_minigame.gd`: one-button, one-attempt-per-round games (Steady Pour, Slide the Glass).
 - `arena_minigame.gd` + `arena_player.gd`: players running around one arena, last one standing (Firewater). Each player moves on its own peer and syncs through a code-built `MultiplayerSynchronizer`. Ids can be `0` locally, so "no player" is `NOBODY`.
+- `rig.gd` (+ `bone_nudge.gd`): every `character()` gets one. It plays base loops and borrowed one-shots, places hands with `SkeletonIK3D`, and has reactions such as `cheer`, `facepalm` and `throw`.
+- Sound: `sfx()`, `sfx_loop()` and `stop_sound()` in `malort_minigame.gd` play on the game's `MINIGAME_SFX` bus, which the game mutes at round end. Set `ambience_sound` for a loop from the round screen on. Game sounds are used by `res://` path. Our own CC0 files live in `mod/malort/audio/`, with a row each in its `CREDITS.md`.
+- Sound and animation are cosmetic. Every peer drives them from state it already gets (RPC handlers, live values), so they need no RPCs of their own.
 
 Testing: `"<install>\Machine Party.exe" -- --malort-minigame-test` plays our games with scripted inputs (arena games through `mod/malort/debug/arena_bot.gd`) and writes `user://malort_minigame_test.json`. Run it without `--headless` to also save screenshots (`user://malort_shot_*.png`).
