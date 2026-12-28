@@ -101,6 +101,7 @@ enum MinigameIdentifier{
 	EMPTY, 
 	SteadyPour,  # MALORT: mod minigames, appended after EMPTY so the game's ids never shift
 	SlideTheGlass,  # MALORT
+	Firewater,  # MALORT
 }
 
 const CustomMinigamesWhitelist: Array[MinigameIdentifier] = [
@@ -121,6 +122,7 @@ const CustomMinigamesWhitelist: Array[MinigameIdentifier] = [
 	MinigameIdentifier.BurnRecycle, 
 	MinigameIdentifier.SteadyPour,  # MALORT
 	MinigameIdentifier.SlideTheGlass,  # MALORT
+	MinigameIdentifier.Firewater,  # MALORT
 
 ]
 
@@ -147,6 +149,7 @@ const MinigamePaths: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.CutsceneGame02: "res://minigames/cutscene_game_02/cutscene_game_02.tscn", 
 	MinigameIdentifier.SteadyPour: "res://malort/minigames/steady_pour/steady_pour.tscn",  # MALORT
 	MinigameIdentifier.SlideTheGlass: "res://malort/minigames/slide_the_glass/slide_the_glass.tscn",  # MALORT
+	MinigameIdentifier.Firewater: "res://malort/minigames/firewater/firewater.tscn",  # MALORT
 }
 
 const MinigameIconPaths: Dictionary[MinigameIdentifier, String] = {
@@ -172,6 +175,7 @@ const MinigameIconPaths: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.CutsceneGame02: "res://minigames/intermission_new/minigame_icons/placeholder_icons/minigame icon_placeholder11.png", 
 	MinigameIdentifier.SteadyPour: "res://malort/minigames/steady_pour/icon.png",  # MALORT
 	MinigameIdentifier.SlideTheGlass: "res://malort/minigames/slide_the_glass/icon.png",  # MALORT
+	MinigameIdentifier.Firewater: "res://malort/minigames/firewater/icon.png",  # MALORT
 	MinigameIdentifier.EMPTY: "res://minigames/intermission_new/minigame_icons/placeholder_icons/minigame icon_placeholder11.png", 
 }
 
@@ -206,6 +210,7 @@ const MinigameReadableNames: Dictionary[MinigameIdentifier, StringName] = {
 	MinigameIdentifier.CutsceneGame02: "LOC_EMPTY", 
 	MinigameIdentifier.SteadyPour: "STEADY POUR",  # MALORT: plain text; tr() returns unknown keys as-is
 	MinigameIdentifier.SlideTheGlass: "SLIDE THE GLASS",  # MALORT
+	MinigameIdentifier.Firewater: "FIREWATER",  # MALORT
 	MinigameIdentifier.EMPTY: "N/A", 
 }
 
@@ -232,6 +237,7 @@ const MinigameTaglines: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.CutsceneGame02: "LOC_MG_TAGLINE_11", 
 	MinigameIdentifier.SteadyPour: "KNOW WHEN TO STOP",  # MALORT
 	MinigameIdentifier.SlideTheGlass: "NOT ONE DROP ON THE FLOOR",  # MALORT
+	MinigameIdentifier.Firewater: "STAY DRY",  # MALORT
 }
 
 enum CustomizationCharacterSlot{

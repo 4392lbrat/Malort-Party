@@ -18,6 +18,11 @@ const MINIGAMES: Dictionary = {
 		"brief": "Hold to swing the power meter, let go to slide your glass down the bar.\n\nStop closest to the far edge without going over.\nWet bars slide farther, sticky bars stop short.",
 		"controls": [["CHARGE (HOLD), RELEASE TO SLIDE", 0, 17]],
 	},
+	"Firewater": {
+		"icon": "res://malort/minigames/firewater/icon.png",
+		"brief": "Run over vodka or matches to grab one, then throw it. Last one standing.\n\nA bottle soaks the floor and anyone it hits. A match lights anything wet.\nFire singes you if you're dry, and burns you if you're wet.",
+		"controls": [["MOVE", 6, 13], ["THROW", 0, 17]],
+	},
 }
 
 

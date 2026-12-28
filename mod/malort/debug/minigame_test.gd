@@ -3,12 +3,17 @@ extends Node
 ## Plays a local session of Steady Pour then Slide the Glass (2 rounds each) with two fake players,
 ## pressing the button through BarMinigame.debug_inputs:
 ##   ALICE aims for a perfect result every round; BOB overdoes it (spills) or never plays.
+## Then one round of Firewater: both run (ArenaMinigame.debug_inputs), then BOB stands still while
+## ALICE (debug/arena_bot.gd) fetches vodka and matches and throws them at him until he burns to
+## death: 2-0 (kill + last one standing), with the burned / kill / last-one-standing drink events.
+## Round 2 skips straight to sudden death, which must light puddles and end the round.
 ## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
 ## (user://malort_shot_*.png) so the scenes can be checked by eye.
 
 const TIMEOUT_MS: int = 6 * 60 * 1000
 const PLAYERS: Dictionary = {-1: "ALICE", 0: "BOB"}
 const ROUNDS: int = 2
+const ArenaBot = preload("res://malort/debug/arena_bot.gd")
 
 var _controller: Node
 var _minigame: Node
@@ -22,6 +27,14 @@ var _round_seen: Dictionary = {}
 var _start_ms: int
 var _briefing_seen_ms: int = 0
 var _done: bool = false
+var _arena_start: Dictionary = {}  # id -> position when Firewater play started
+var _arena_moved: Dictionary = {}  # id -> metres moved
+var _arena_throws: Array = []  # {kind, hit, by}
+var _arena_picked: bool = false
+var _alice_bot = ArenaBot.new(-1, 0)
+var _arena_states: Array = []  # "BOB wet", "BOB burning"...
+var _events: Array = []  # malort_event emissions
+var _sudden: Dictionary = {}  # Firewater round 2: "shown", "fire"
 
 
 func _ready() -> void:
@@ -50,6 +63,7 @@ func _start_session() -> void:
 	var playlist: Array[MinigameListResource] = []
 	for key in ["SteadyPour", "SlideTheGlass"]:
 		playlist.append(MinigameListResource.create(Globals.MinigameIdentifier[key], ROUNDS))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 2))
 	Globals.session_playlist = playlist
 	PlayerManager.player_presences.clear()
 	var suits := ["red", "blue"]
@@ -77,6 +91,7 @@ func _on_node_added(node: Node) -> void:
 func _on_minigame_ready(mg: Node) -> void:
 	mg.state_machine.state_changed.connect(_on_minigame_state.bind(mg))
 	mg.malort_event.connect(func(id, units, reason, give) -> void:
+		_events.append({"game": String(mg.name), "who": PLAYERS.get(id, id), "reason": reason, "units": units, "give": give})
 		_note("event %s %s x%d give=%s" % [PLAYERS.get(id, id), reason, units, give]))
 	mg.player_scores_finalized.connect(func(points: Dictionary) -> void:
 		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
@@ -90,6 +105,8 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
 		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
 	elif state_name == &"Finish":
+		if not ("_station_labels" in mg):  # bar games only
+			return
 		for id in PLAYERS:
 			var l: Label3D = mg._station_labels.get(id)
 			_results.append({"game": String(mg.name), "round": mg.round_number, "id": id, "text": l.text if l else ""})
@@ -139,6 +156,54 @@ func _drive(mg: Node) -> void:
 			var power: float = mg._power.get(-1, 0.0)
 			var holding: bool = mg.debug_inputs.get(-1, false)
 			mg.debug_inputs[-1] = not (holding and power > 0.3 and absf(power - want) < 0.02)
+	elif mg.name == "Firewater" and mg.round_number == 2:
+		# Round 2: nobody moves and time is up at once, so sudden death has to finish the round.
+		for id in PLAYERS:
+			mg.debug_inputs[id] = {"move": Vector2.ZERO}
+		if t > 1.0 and not mg._time_up:
+			mg._deadline_ms = 0
+		if mg._info_label.text == "SUDDEN DEATH" and not _sudden.has("shown"):
+			_sudden["shown"] = true
+			_note("Firewater: sudden death")
+		for p in mg.puddles.values():
+			if p.fire and not _sudden.has("fire"):
+				_sudden["fire"] = true
+				_note("Firewater: a sudden-death puddle caught fire")
+				_screenshot("Firewater_sudden_death", 0.6)
+	elif mg.name == "Firewater":
+		if _arena_start.is_empty():
+			for id in PLAYERS:
+				_arena_start[id] = mg.players[id].position
+			_screenshot("Firewater_running", 1.2)
+		if t < 2.5:  # both run: ALICE right, BOB away from the camera
+			mg.debug_inputs[-1] = {"move": Vector2(1, 0)}
+			mg.debug_inputs[0] = {"move": Vector2(0, -1)}
+			return
+		mg.debug_inputs[0] = {"move": Vector2.ZERO}
+		if _arena_moved.is_empty():
+			for id in PLAYERS:
+				_arena_moved[id] = snappedf(mg.players[id].position.distance_to(_arena_start[id]), 0.01)
+			_note("Firewater moved %s" % _arena_moved)
+			mg.item_landed.connect(func(kind, at, hit_id, thrower) -> void:
+				_arena_throws.append({"kind": kind, "hit": hit_id, "by": thrower})
+				_note("Firewater: %s by %s landed at %s, hit %s" % [kind, PLAYERS.get(thrower), at, PLAYERS.get(hit_id, "nobody")]))
+		# ALICE fetches the nearest item, walks up to BOB and throws it at him until he burns.
+		_arena_picked = _arena_picked or mg.held.has(-1)
+		mg.debug_inputs[-1] = _alice_bot.think(mg, get_process_delta_time())
+		for id in mg.status:
+			for state in ["wet", "singed", "burning"]:
+				if mg.status[id][state] and not _arena_states.has("%s %s" % [PLAYERS[id], state]):
+					_arena_states.append("%s %s" % [PLAYERS[id], state])
+					_note("Firewater: %s is %s" % [PLAYERS[id], state])
+					if state == "burning":
+						_screenshot("Firewater_burning", 0.4)
+		if t > 60.0 and not mg.round_over:
+			_note("Firewater: BOB never burned, ending the round")
+			mg.kill(0, mg.NOBODY, "timeout")
+
+
+func _has_event(who: String, reason: String, give: bool) -> bool:
+	return _events.any(func(e): return e.game == "Firewater" and e.who == who and e.reason == reason and e.give == give)
 
 
 func _give_all() -> void:
@@ -175,13 +240,23 @@ func _finish(outcome: String) -> void:
 	var calls := str(_callouts)
 	var pour_points := _points.filter(func(p): return p.game == "SteadyPour")
 	var slide_points := _points.filter(func(p): return p.game == "SlideTheGlass")
+	var fire_points := _points.filter(func(p): return p.game == "Firewater")
 	var checks := {
 		"both_games_all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS,
-		"alice_wins_every_round": _points.all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
+		"alice_wins_every_round": (pour_points + slide_points).all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
 		"bob_spills": "SPILLED!" in texts,
 		"bob_never_slid": "NEVER SLID" in texts,
 		"alice_close": _results.filter(func(r): return r.id == -1).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
 		"drink_callouts_for_events": "spilled" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
+		"firewater_players_ran": _arena_moved.size() == 2 and _arena_moved.values().all(func(d): return d > 2.0),
+		"firewater_alice_picked_up": _arena_picked,
+		"firewater_throw_hit_bob": _arena_throws.any(func(th): return th.hit == 0 and th.by == -1),
+		"firewater_bob_wet_or_singed": "BOB wet" in _arena_states or "BOB singed" in _arena_states,
+		"firewater_bob_burned": "BOB burning" in _arena_states,
+		"firewater_drink_events": _has_event("BOB", "burned", false) and _has_event("ALICE", "kill", true) \
+			and _has_event("ALICE", "last one standing", true),
+		"firewater_sudden_death": _sudden.has("shown") and _sudden.has("fire") and fire_points.size() == 2,
+		"firewater_kill_ends_round": fire_points.size() >= 1 and fire_points[0].points.get(-1, 0) == 2 and fire_points[0].points.get(0, 0) == 0,
 	}
 	var passed := outcome == "completed" and not checks.values().has(false)
 	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,

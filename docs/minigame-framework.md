@@ -78,6 +78,9 @@ The minigame's own `StateMachine` (child node named `StateMachine`) runs `Empty 
    - Skip input while `PauseMenu.active` or the window is unfocused.
 7. **Drinking**: our minigames emit `malort_event(id, units, reason, give)` on the host. `MinigameRules` forwards it to the director.
 
-`mod/malort/minigames/shared/bar_minigame.gd` implements all of this for one-button, one-attempt-per-round games. See its header for the per-round flow and the subclass hooks.
+`mod/malort/minigames/shared/` implements all of this. Each file's header covers its flow and subclass hooks:
+- `malort_minigame.gd`: the common base (state machine, round params, timer, scoring, helpers).
+- `bar_minigame.gd`: one-button, one-attempt-per-round games (Steady Pour, Slide the Glass).
+- `arena_minigame.gd` + `arena_player.gd`: players running around one arena, last one standing (Firewater). Each player moves on its own peer and syncs through a code-built `MultiplayerSynchronizer`. Ids can be `0` locally, so "no player" is `NOBODY`.
 
-Testing: `"<install>\Machine Party.exe" -- --malort-minigame-test` plays both games with scripted inputs and writes `user://malort_minigame_test.json`. Run it without `--headless` to also save screenshots (`user://malort_shot_*.png`).
+Testing: `"<install>\Machine Party.exe" -- --malort-minigame-test` plays our games with scripted inputs (arena games through `mod/malort/debug/arena_bot.gd`) and writes `user://malort_minigame_test.json`. Run it without `--headless` to also save screenshots (`user://malort_shot_*.png`).

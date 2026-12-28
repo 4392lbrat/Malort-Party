@@ -13,6 +13,8 @@ extends Node
 ##   reconnect  the guest quits at the second briefing, and a second guest process
 ##              (`--malort-net-phase=2`) rejoins under the same name. Its score and drink tab
 ##              must carry over, and it must get the drinking config again.
+##   firewater  one round of the arena game: the host runs about, the guest fetches an item and
+##              throws it at the host until it hits. Each peer must see the other move and the throw.
 ## Each process writes user://malort_net_test_<role>[2].json; the launcher checks and compares them.
 ##
 ## `-- --malort-net-lobby` only opens the developer lobby, for hands-on play.
@@ -24,8 +26,10 @@ const PLAYLISTS: Dictionary = {
 	"drop-play": [["SteadyPour", 1], ["SlideTheGlass", 1]],
 	"drop-give": [["SteadyPour", 1], ["SlideTheGlass", 1]],
 	"reconnect": [["SteadyPour", 2], ["SlideTheGlass", 1]],
+	"firewater": [["Firewater", 1]],
 }
 const REFUSE_VERSION_MISMATCH: int = 1  # NetworkManager.RefuseReason.VersionMismatch
+const ArenaBot = preload("res://malort/debug/arena_bot.gd")
 
 var role: String = ""  # "host", "join", or "lobby" (hands-on only)
 var scenario: String = "basic"
@@ -43,6 +47,8 @@ var _tabs: Array = []  # {title, rows}: every drink tab shown on this peer
 var _gives: Array = []  # {giver_peer, remaining, ms}: every give-turn state shown on this peer
 var _picks: Array = []  # {next, landed, icons}: the picker at each briefing
 var _remote_peak: Dictionary = {}  # game -> highest live value seen for the other player
+var _remote_start: Dictionary = {}  # arena games: player id -> where this peer first saw them
+var _bot: RefCounted  # arena games, guest: fetches items and throws them at the host
 var _states_seen: Dictionary = {}  # "<game>:<state>" -> true
 var _facts: Dictionary = {}  # scenario observations for the checks
 var _play_started_ms: int = 0
@@ -151,6 +157,12 @@ func _on_node_added(node: Node) -> void:
 
 func _on_minigame_ready(mg: Node) -> void:
 	mg.state_machine.state_changed.connect(_on_minigame_state.bind(mg))
+	if multiplayer.is_server() and mg.has_signal("item_landed"):
+		mg.item_landed.connect(func(kind: String, _at: Vector3, hit_id: int, thrower: int) -> void:
+			_note("%s thrown by %d hit %d" % [kind, thrower, hit_id])
+			if thrower != 1 and hit_id == 1:
+				_facts["guest_hit_host"] = true
+				mg.kill(1, thrower, "test"))
 	if multiplayer.is_server():
 		mg.player_scores_finalized.connect(func(points: Dictionary) -> void:
 			_points.append({"game": String(mg.name), "round": mg.round_number, "points": points})
@@ -164,7 +176,7 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
 		if role == "join" and scenario == "drop-play" and mg.name == "SteadyPour":
 			get_tree().create_timer(1.0).timeout.connect(_drop.bind("mid-pour"))
-	elif state_name == &"Finish":
+	elif state_name == &"Finish" and "_station_labels" in mg:
 		var seen: Array = []
 		for id in mg.player_ids:
 			var l: Label3D = mg._station_labels.get(id)
@@ -267,6 +279,9 @@ func _aims(mg: Node) -> bool:
 
 func _drive(mg: Node) -> void:
 	var me := _me()
+	if mg.name == "Firewater":
+		_drive_arena(mg)
+		return
 	if mg.is_done(me) or not me in mg.player_ids:
 		return
 	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
@@ -287,8 +302,41 @@ func _drive(mg: Node) -> void:
 			mg.debug_inputs[me] = not (holding and power > 0.3 and absf(power - want) < 0.02)
 
 
+## Firewater: the host runs a lap and stops; the guest fetches the nearest item, walks up to the
+## host and throws it until one hits (the host then kills the host player, see _on_minigame_ready).
+func _drive_arena(mg: Node) -> void:
+	var me := _me()
+	if not mg.is_alive(me):
+		return
+	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
+	if role == "host":
+		var run := Vector2(0, 1) if t < 1.2 else (Vector2(1, 0) if t < 2.4 else Vector2.ZERO)
+		mg.debug_inputs[me] = {"move": run}
+		if t > 45.0 and not mg.round_over:  # the guest never hit: end it (the checks then fail) rather than time out
+			for id in mg.alive_ids():
+				if id != me:
+					mg.kill(id, me, "test")
+		return
+	if _bot == null:
+		_bot = ArenaBot.new(me, 1)
+	mg.debug_inputs[me] = _bot.think(mg, get_process_delta_time())
+
+
 ## The other player's live value as streamed to this peer (proves _live_rpc works both ways).
+## Arena games: how far this peer saw the other player move, and whether it saw a throw.
 func _watch_remote(mg: Node) -> void:
+	if mg.name == "Firewater":
+		for id in mg.players:
+			if id == _me():
+				continue
+			var at: Vector3 = mg.players[id].position
+			if not _remote_start.has(id):
+				_remote_start[id] = at
+			_remote_peak["Firewater"] = maxf(float(_remote_peak.get("Firewater", 0.0)), at.distance_to(_remote_start[id]))
+		for item in mg.items.values():
+			if item.flight != null:
+				_facts["saw_throw"] = true
+		return
 	for id in mg.player_ids:
 		if id == _me():
 			continue
@@ -423,6 +471,16 @@ func _checks() -> Dictionary:
 				c["saw_rules_panel"] = _facts.has("saw_rules_panel")
 				c["played_slide"] = _states_seen.has("SlideTheGlass:Finish")
 				c["last_call_tab"] = final_rows.size() == 2
+		"firewater":
+			c["played"] = _states_seen.has("Firewater:Finish")
+			c["saw_other_player_move"] = float(_remote_peak.get("Firewater", 0.0)) > 2.0
+			c["saw_throw"] = _facts.has("saw_throw")
+			c["last_call_tab"] = final_rows.size() == 2
+			if role == "host":
+				c["guest_hit_host"] = _facts.has("guest_hit_host")
+				var fire: Array = _points.filter(func(p): return p.game == "Firewater")
+				c["guest_won_2_0"] = fire.size() == 1 and int(fire[0].points.get(1, -1)) == 0 \
+					and fire[0].points.values().has(2)
 	return c
 
 

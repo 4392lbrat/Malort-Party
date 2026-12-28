@@ -31,6 +31,7 @@ const TEXTS: Dictionary = {
 	# Malort minigames report their own events through the malort_event signal.
 	"SteadyPour": ["Spilled: drink {n}", "Perfect pour: give {n}"],
 	"SlideTheGlass": ["Glass off the end: drink {n}", "Perfect slide: give {n}"],
+	"Firewater": ["Burned: drink {n}", "Set yourself on fire: drink {2n}", "Every kill: give {n}", "Last one standing: give {n}"],
 }
 
 const PENALTIES_PER_DRINK: int = 3

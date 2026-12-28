@@ -27,6 +27,7 @@
 | `EMPTY` | 20 | sentinel | | | |
 | `SteadyPour` | 21 | STEADY POUR (Malort) | `res://malort/minigames/steady_pour/` | ✓ | |
 | `SlideTheGlass` | 22 | SLIDE THE GLASS (Malort) | `res://malort/minigames/slide_the_glass/` | ✓ | |
+| `Firewater` | 23 | FIREWATER (Malort) | `res://malort/minigames/firewater/` | ✓ | |
 
 The unreleased minigames ship with full code and scenes, so they can be studied or finished as mod content.
 

@@ -1,13 +1,13 @@
 # Online test on one PC: launches game windows that connect through the game's own developer
 # lobby (ENet on 127.0.0.1:25565, no Steam networking). Deploy first (scripts/deploy.ps1).
 #   scripts/net-test.ps1 [-Scenario basic,reconnect]
-#        automated; runs every scenario by default (about 10 min). Scenarios are described in
-#        mod/malort/debug/net_test.gd: basic, mismatch, drop-play, drop-give, reconnect.
+#        automated; runs every scenario by default (about 14 min). Scenarios are described in
+#        mod/malort/debug/net_test.gd: basic, mismatch, drop-play, drop-give, reconnect, firewater.
 #   scripts/net-test.ps1 -Manual [-Players 3]
 #        hands-on: tiled windows that auto host/join the lobby; press START in the host window
 #        (top right). F1 = debug menu.
 param(
-    [string[]]$Scenario = @("basic", "mismatch", "drop-play", "drop-give", "reconnect"),
+    [string[]]$Scenario = @("basic", "mismatch", "drop-play", "drop-give", "reconnect", "firewater"),
     [switch]$Manual,
     [ValidateRange(2, 4)][int]$Players = 2,
     [int]$TimeoutSec = 420,

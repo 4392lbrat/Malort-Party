@@ -92,7 +92,7 @@ class FakeDirector:
 const WHITELISTED: PackedStringArray = ["ChiselGauntlet", "ExplodingCollarRace", "EscalatorPit",
 	"ManufactureGun", "SmokeBreak", "DiscoDodge", "KnifeAtTheOffice", "TrainRace", "DuckHunt",
 	"GreenPea", "DvdRoomba", "JunkPlatform", "SpineBreaker", "ForkliftCertified", "BurnRecycle",
-	"SteadyPour", "SlideTheGlass"]
+	"SteadyPour", "SlideTheGlass", "Firewater"]
 
 
 func _test_minigame_rules() -> void:

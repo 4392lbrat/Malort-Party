@@ -23,7 +23,7 @@ Mod for **Machine Party** (Godot 4.5.2) that adds drinking-game rules and new mi
   - `"<install>\Machine Party.exe" --headless -- --malort-selftest` checks that the mod loads and every mod script compiles (about 20 s, writes `malort_selftest.json`). Run it after every deploy.
   - `-- --malort-e2e` drives a full local session through the drinking flow (about 3 min, writes `malort_e2e.json`).
   - `-- --malort-minigame-test` plays our minigames with scripted input (about 3 min, writes `malort_minigame_test.json`; without `--headless` it also saves screenshots).
-- Online test on one PC: `scripts/net-test.ps1` runs host and guest windows over the game's ENet dev lobby through five scenarios (play, version mismatch, two kinds of drop, reconnect) and prints PASS or FAIL. All five take about 12 min; `-Scenario basic` takes about 2.5 min. `-Manual [-Players N]` opens tiled windows for hands-on play.
+- Online test on one PC: `scripts/net-test.ps1` runs host and guest windows over the game's ENet dev lobby through six scenarios (play, version mismatch, two kinds of drop, reconnect, Firewater) and prints PASS or FAIL. All six take about 14 min; `-Scenario basic` takes about 2.5 min. `-Manual [-Players N]` opens tiled windows for hands-on play.
 - In-game testing: launch with `-debug-tools` for a solo online session and an **F1** menu that jumps to any whitelisted minigame.
 
 ## Docs (read only when the task needs them)

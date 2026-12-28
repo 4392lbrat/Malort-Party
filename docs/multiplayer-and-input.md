@@ -34,6 +34,9 @@ Bootstrap never opens this scene in release builds, so `--malort-net-test=host|j
 | `drop-play` | The guest quits mid-pour; the host finishes the round and the session alone |
 | `drop-give` | The guest quits during its own give turn; the turn ends at once and its tab row stays |
 | `reconnect` | The guest leaves and a new process rejoins as it; the score, the drink tab and `_config_rpc` follow |
+| `firewater` | Arena movement syncs both ways; a guest's throw is resolved by the host and seen by both |
+
+Gotcha for code-built `MultiplayerSynchronizer`s (our arena players): one that starts before every peer has built its node can reach a peer where that path doesn't exist yet. Godot then never resolves the path there, so that player never syncs, with only a one-off "Node not found …/Sync" error. `arena_player.gd` adds its synchronizer in `start_sync()`, called when the host's round params arrive.
 
 Mid-session joins are only accepted as **reconnects** (matched by name under ENet, by SteamID under Steam), and only while the briefing is up (`Game.can_check_for_connect_requests`). A brand-new player can't join a session in progress. Base-game bug, patched by `patches/briefing_screen.gd`: the briefing's `players_ready` kept the id of anyone who left while it was up, so nobody else could ever be all ready. A (re)join also resets everyone's READY. Not covered here: Steam lobbies, invites, `SteamMultiplayerPeer` and real latency. Those still need two machines.
 
