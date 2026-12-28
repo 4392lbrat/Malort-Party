@@ -34,6 +34,7 @@ var _round_scores: Array = []
 var _current_round: Dictionary = {}
 var _events: Array = []
 var _minigame_rules: RefCounted  # host: MinigameRules for the minigame in progress
+var _rules_minigame: int = MinigameRules.NO_MINIGAME  # host: whose rounds/events the above hold
 var _pending: Dictionary = {}
 var _pending_session: bool = false
 var _tally: Dictionary = {}
@@ -96,6 +97,7 @@ func _attach_controller(ctrl: Node) -> void:
 	_round_scores.clear()
 	_events.clear()
 	_minigame_rules = null
+	_rules_minigame = MinigameRules.NO_MINIGAME
 	_pending.clear()
 	_pending_session = false
 	_tally.clear()
@@ -131,13 +133,28 @@ func _on_controller_exited(ctrl: Node) -> void:
 ## Each round is a fresh Minigame instance, so this runs once per round.
 func _attach_minigame(mg: Node) -> void:
 	_current_round = {}
-	if _minigame_rules == null:  # one per minigame, across its rounds
-		_minigame_rules = MinigameRules.new(self)
+	# The controller sets round 1 and the identifier before adding a new minigame's scene.
+	var round_number: int = _controller.session_current_minigame_round if is_instance_valid(_controller) else 1
+	var minigame_id: int = Globals.current_minigame_identifier
+	if MinigameRules.is_new_minigame(round_number, minigame_id, _rules_minigame) or _minigame_rules == null:
+		_start_minigame(minigame_id)
 	_minigame_rules.new_round()
 	_minigame_rules.on_node_added(mg)  # main scripts can be hooked too
 	mg.player_scored.connect(_on_player_scored)
 	mg.player_scores_finalized.connect(_on_player_scores_finalized)
 	mg.minigame_finished.connect(_on_round_finished, CONNECT_ONE_SHOT)
+
+
+## One MinigameRules per minigame, across its rounds. Anything still here belongs to a
+## minigame that never reached MinigameEnd (F1 jump, host skip, abort), so drop it.
+func _start_minigame(minigame_id: int) -> void:
+	if _minigame_rules != null or not _round_scores.is_empty() or not _events.is_empty():
+		push_warning("[Malort] %s left before MinigameEnd; dropped %d round(s), %d event(s)" % [
+			Globals.MinigameIdentifier.find_key(_rules_minigame), _round_scores.size(), _events.size()])
+	_minigame_rules = MinigameRules.new(self)
+	_rules_minigame = minigame_id
+	_round_scores.clear()
+	_events.clear()
 
 
 func _on_player_scored(id: int, points: int) -> void:
@@ -162,6 +179,7 @@ func _on_state_changed(state_name: StringName) -> void:
 	if _minigame_rules:
 		_minigame_rules.finish()
 		_minigame_rules = null
+	_rules_minigame = MinigameRules.NO_MINIGAME
 	var rounds := _round_scores.duplicate()
 	var events := _events.duplicate()
 	_round_scores.clear()

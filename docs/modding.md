@@ -75,7 +75,7 @@ The generic rules (values for `normal`; see `SIPS` for the others) are listed in
 Minigame-specific events are worth `SIPS[intensity].event` per unit, drunk or given. The briefing's DRINKING page lists them. There is deliberately no cap.
 
 How the minigame hooks work, on the host:
-- The director makes one `MinigameRules` per minigame and forwards every node added while it is active.
+- The director makes one `MinigameRules` per minigame and forwards every node added while it is active. A round 1, or a different minigame id, starts a fresh one and drops the per-minigame scores and events, so a minigame left without `MinigameEnd` (F1 jump, host skip) can't leak into the next.
 - Nodes are matched by their script's `class_name`, as a string (`_HOOKS`), and their signals are connected. Where the game has no signal, a property is polled each frame instead (`_changed_<property>`).
 - Player ids are read from the node's `player_presence` when the event fires. Events are deduped per player per round, and "first to…" awards are given once per round.
 - `round_finished()` runs end-of-round checks, and `finish()` at MinigameEnd flushes rules that span rounds.

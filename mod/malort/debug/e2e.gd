@@ -117,6 +117,9 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 	if state_name != &"Play":
 		return
 	var id = Globals.current_minigame_identifier
+	if id == Globals.MinigameIdentifier.EscalatorPit and not _abandoned:
+		_abandon_round(mg, id)
+		return
 	var r: int = _round_index.get(id, 0)
 	_round_index[id] = r + 1
 	await get_tree().create_timer(2.0).timeout
@@ -130,6 +133,23 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		if scores[pid] > 0:
 			mg.player_scored.emit(pid, scores[pid])
 	mg.state_machine.transition_to("Finish")
+
+
+var _abandoned: bool = false
+
+
+## Issue #11: leave a round without reaching MinigameEnd (as an F1 jump does) after planting a
+## drink event and Burn Recycle-style penalties. Neither may reach the next callout.
+func _abandon_round(mg: Node, id: int) -> void:
+	_abandoned = true
+	await get_tree().create_timer(2.0).timeout
+	if not is_instance_valid(mg):
+		return
+	var drinking = get_parent().drinking
+	drinking.record_event(-1, 3, "stale event")
+	drinking._minigame_rules._penalties[-1] = 9
+	_note("abandoning %s round 1 with a stale event; reloading it" % Globals.MinigameIdentifier.keys()[id])
+	_controller.load_minigame(id, false, _plan[id].size())
 
 
 ## Exercises the minigame-rule hooks through real player nodes (nothing in the game listens
@@ -190,6 +210,7 @@ func _finish(outcome: String) -> void:
 		"session_loser_finishes": "FINISH YOUR DRINK" in all_text,
 		"give_picker_shown": _give_states > 0,
 		"rules_page_on_briefing": _rules_page_seen,
+		"abandoned_round_dropped": _abandoned and not "stale" in all_text and not "wrong sorts" in all_text,
 		"minigame_rules_hooked": _callouts.size() > 0 and "shredded" in str(_callouts[0]) and "first to the top" in str(_callouts[0]),
 		# BOB: shredded 1 + blank 1 + last 2 + ALICE's 3 gives (winner 2 + first to the top 1).
 		"tab_bob_7_sips_1_finish": tab.has("BOB") and tab.BOB.sips == 7 and tab.BOB.finishes == 1,
