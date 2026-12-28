@@ -98,17 +98,25 @@ static func merge(a: Dictionary, b: Dictionary) -> Dictionary:
 
 ## Human-readable rule list for the rules screen. specific: minigame-specific rule texts,
 ## where "{n}" is one event's sips and "{2n}" two events' sips.
-static func describe(intensity: String, specific: PackedStringArray = PackedStringArray()) -> PackedStringArray:
+## short: one line per rule (for the briefing screen's small panel), same rules.
+static func describe(intensity: String, specific: PackedStringArray = PackedStringArray(), short: bool = false) -> PackedStringArray:
 	if not SIPS.has(intensity):
 		return PackedStringArray(["Drinking is OFF."])
 	var s: Dictionary = SIPS[intensity]
 	var out := PackedStringArray()
-	if s.blank > 0:
-		out.append("Scored nothing in a round: drink %d (once per game)" % s.blank)
-	out.append("Last place: drink %d" % s.last)
-	out.append("Winner: give out %d" % s.give)
-	out.append("Nobody scored: everyone drinks %d (replaces the above)" % s.wipeout)
-	out.append("Lowest total at session end: finish your drink")
+	if short:
+		if s.blank > 0:
+			out.append("Scored 0 in a round: drink %d (once a game)" % s.blank)
+		out.append("Last place: drink %d. Winner: give %d" % [s.last, s.give])
+		out.append("Nobody scored: everyone drinks %d instead" % s.wipeout)
+		out.append("Lowest total at the end: finish your drink")
+	else:
+		if s.blank > 0:
+			out.append("Scored nothing in a round: drink %d (once per game)" % s.blank)
+		out.append("Last place: drink %d" % s.last)
+		out.append("Winner: give out %d" % s.give)
+		out.append("Nobody scored: everyone drinks %d (replaces the above)" % s.wipeout)
+		out.append("Lowest total at session end: finish your drink")
 	for text in specific:
 		out.append(text.replace("{2n}", str(2 * s.event)).replace("{n}", str(s.event)))
 	return out
