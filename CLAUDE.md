@@ -7,6 +7,7 @@ Mod for **Machine Party** (Godot 4.5.2) that adds drinking-game rules and new mi
 1. **No game code or assets in this repo.** It may go public. The one exception is `overrides/`: full copies of game scripts we must replace, mirroring their `res://` paths, with every change marked `# MALORT`. Keep that folder as small as possible, and prefer hooks.
 2. **Host-authoritative.** Mod logic runs on the host and syncs to clients. Local play uses the same code (see docs/multiplayer-and-input.md).
 3. **Godot 4.5.2 exactly** for building the pack.
+4. **Never use 0 as "no player".** Local player ids include `-1` (keyboard) and `0` (pad 0). Use a sentinel (`NOBODY`, `NO_ID`).
 
 ## Paths
 
@@ -18,13 +19,11 @@ Mod for **Machine Party** (Godot 4.5.2) that adds drinking-game rules and new mi
 ## Commands
 
 - Build and install: `scripts/deploy.ps1` (`-NoBuild` to reinstall only). Remove: `scripts/uninstall.ps1`.
-- Unit tests (no game needed): `<godot> --headless --path mod --script res://tests/test_rules.gd`.
-- Game checks, each of which writes a report to `user://` and quits:
-  - `"<install>\Machine Party.exe" --headless -- --malort-selftest` checks that the mod loads and every mod script compiles (about 20 s, writes `malort_selftest.json`). Run it after every deploy.
-  - `-- --malort-e2e` drives a full local session through the drinking flow (about 3 min, writes `malort_e2e.json`).
-  - `-- --malort-minigame-test` plays our minigames with scripted input (about 3 min, writes `malort_minigame_test.json`; without `--headless` it also saves screenshots).
-- Online test on one PC: `scripts/net-test.ps1` runs host and guest windows over the game's ENet dev lobby through six scenarios (play, version mismatch, two kinds of drop, reconnect, Firewater) and prints PASS or FAIL. All six take about 14 min; `-Scenario basic` takes about 2.5 min. `-Manual [-Players N]` opens tiled windows for hands-on play.
-- In-game testing: launch with `-debug-tools` for a solo online session and an **F1** menu that jumps to any whitelisted minigame.
+- Verify after every change with the **verify-mod** skill. It covers deploy, then selftest (the only real compile check), unit tests, minigame test, e2e and the online net-test, plus how to read the reports. In short:
+  - Launch the game for one check at a time.
+  - Run a new online scenario several times before trusting it.
+- Adding a minigame: use the **new-minigame** skill.
+- Hands-on: `scripts/net-test.ps1 -Manual [-Players N]` opens tiled online windows. Launching with `-debug-tools` gives a solo online session with an **F1** menu that jumps to any minigame.
 
 ## Docs (read only when the task needs them)
 
