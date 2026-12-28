@@ -19,6 +19,7 @@ Mod for **Machine Party** (Godot 4.5.2) that adds drinking-game rules and new mi
 ## Commands
 
 - Build and install: `scripts/deploy.ps1` (`-NoBuild` to reinstall only). Remove: `scripts/uninstall.ps1`.
+- Player download: `scripts/package.ps1` builds `build/MalortParty-<version>.zip` from `installer/` (double-click install and uninstall, plus a READ ME). Bump `MOD_VERSION` first if anything networked changed.
 - Verify after every change with the **verify-mod** skill. It covers deploy, then selftest (the only real compile check), unit tests, minigame test, e2e and the online net-test, plus how to read the reports. In short:
   - Launch the game for one check at a time.
   - Run a new online scenario several times before trusting it.

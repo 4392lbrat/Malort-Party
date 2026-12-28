@@ -314,9 +314,8 @@ func _update_briefing_rules() -> void:
 		show = briefing.brief_controls_container.visible
 	if show and not _rules_panel.visible:
 		var id: int = _controller.session_next_minigame_identifier
-		var game_name: String = tr(Globals.MinigameReadableNames.get(id, "N/A"))
-		_rules_panel.show_rules("DRINKING: %s\n%s" % [_session_intensity.to_upper(), game_name],
-			Rules.describe(_session_intensity, MinigameRules.texts(str(Globals.MinigameIdentifier.find_key(id)))))
+		_rules_panel.show_rules("DRINKING: %s" % _session_intensity.to_upper(),
+			Rules.describe(_session_intensity, MinigameRules.texts(str(Globals.MinigameIdentifier.find_key(id))), true), true)
 	elif not show and _rules_panel.visible:
 		_rules_panel.hide_rules()
 
