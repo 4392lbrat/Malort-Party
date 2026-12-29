@@ -25,6 +25,7 @@ Run from the repo root in the PowerShell tool. Run `.ps1` scripts with `& .\scri
    - Without `--headless` it also saves `$d\malort_shot_*.png`. Read the screenshots after visual changes.
    - Report: `$d\malort_minigame_test.json` (`outcome`, `passed`, `checks`, `log`).
 5. **E2E** (about 3 min, only for drinking-flow or session changes): `--malort-e2e`. Report: `malort_e2e.json`.
+   - **Hooks test** (about 3 min, after a game update or a `minigame_rules.gd` change): `--malort-hooks-test` fires each game minigame's events through its own functions and checks every drinking hook. Report: `malort_hooks_test.json` (`failed` lists games, `games.<name>.checks` says why).
 6. **Online** (about 14 min for all six scenarios, so run it in the background): `& .\scripts\net-test.ps1 *>&1 | Out-String`.
    - Capture output with `*>&1`: it prints with `Write-Host`, which `2>&1` misses.
    - `-Scenario basic,firewater` runs a subset.

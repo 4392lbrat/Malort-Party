@@ -37,7 +37,7 @@ Malort's own minigames are appended after `EMPTY` and live in our pack. Each one
 
 The rules summaries come from each minigame's in-game briefing (`LOC_MG_BRIEF_xx`). The drinking rules themselves are `TEXTS` in `mod/malort/drinking/minigame_rules.gd`. This table records where each rule's event comes from. "Player" is the minigame's player script; "main" is its root script.
 
-All sources were checked in the decompiled code to fire on the host. Each is deduped per player per round unless the rule says "every". Only Wrong Way's hooks have run in a test (`--malort-e2e`); the rest are unverified in real play.
+All sources were checked in the decompiled code to fire on the host. Each is deduped per player per round unless the rule says "every". `--malort-hooks-test` (`debug/hooks_test.gd`) fires every hook below through the game's own functions in a local session and checks each records once, for the right player, pad 0 included. Online, they rely on the host-side sources listed here.
 
 | Title | Rules (briefing) | Hook source |
 |---|---|---|

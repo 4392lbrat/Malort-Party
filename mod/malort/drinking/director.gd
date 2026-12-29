@@ -21,6 +21,8 @@ const TAB_SECONDS: float = 6.0
 signal state_shown(state: Dictionary)
 ## Host only: a give turn started for this player id.
 signal give_turn_started(giver_id: int)
+## Host only: record_event() took an event (used by the hooks harness).
+signal event_recorded(player_id: int, units: int, reason: String, give: bool)
 
 var intensity: String = "normal"  # host's setting
 
@@ -58,6 +60,7 @@ func _ready() -> void:
 func record_event(player_id: int, units: int, reason: String, give: bool = false) -> void:
 	if multiplayer.is_server():
 		_events.append({"id": player_id, "units": units, "reason": reason, "give": give})
+		event_recorded.emit(player_id, units, reason, give)
 
 
 func tally_rows() -> Array:
