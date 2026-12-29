@@ -13,8 +13,9 @@ extends Node
 ##   reconnect  the guest quits at the second briefing, and a second guest process
 ##              (`--malort-net-phase=2`) rejoins under the same name. Its score and drink tab
 ##              must carry over, and it must get the drinking config again.
-##   firewater  one round of the arena game: the host runs about, the guest fetches an item and
-##              throws it at the host until it hits. Each peer must see the other move and the throw.
+##   firewater  one round of the arena game: the host runs about, then steps up and pushes the guest
+##              (whose own peer must apply the knockback); the guest fetches an item and throws it at
+##              the host until it hits. Each peer must see the other move and the throw.
 ## Each process writes user://malort_net_test_<role>[2].json; the launcher checks and compares them.
 ##
 ## `-- --malort-net-lobby` only opens the developer lobby, for hands-on play.
@@ -310,6 +311,8 @@ func _drive_arena(mg: Node) -> void:
 	if role == "host":
 		var run := Vector2(0, 1) if t < 1.2 else (Vector2(1, 0) if t < 2.4 else Vector2.ZERO)
 		mg.debug_inputs[me] = {"move": run}
+		if t > 3.0 and not _facts.has("pushed_guest"):
+			_try_push_guest(mg, me)
 		if t > 45.0 and not mg.round_over:  # the guest never hit: end it (the checks then fail) rather than time out
 			for id in mg.alive_ids():
 				if id != me:
@@ -318,6 +321,47 @@ func _drive_arena(mg: Node) -> void:
 	if _bot == null:
 		_bot = ArenaBot.new(me, 1)
 	mg.debug_inputs[me] = _bot.think(mg, get_process_delta_time())
+	if mg.players[me].knock_velocity.length() > 1.0 and not _facts.has("got_pushed"):
+		_facts["got_pushed"] = true  # the host's push reached this peer, which moves this player
+		_note("pushed by the host")
+
+
+var _next_push_ms: int = 0
+
+
+## Host, once a second until it works: step up behind the guest and push (empty-handed: drop
+## anything picked up on the lap first). The guest's peer must apply the knockback.
+func _try_push_guest(mg: Node, me: int) -> void:
+	if Time.get_ticks_msec() < _next_push_ms:
+		return
+	_next_push_ms = Time.get_ticks_msec() + 1000
+	if not mg.player_pushed.is_connected(_on_pushed):
+		mg.player_pushed.connect(_on_pushed)
+	if mg.held.has(me):
+		mg._knock_loose_rpc.rpc(me, mg.players[me].position)
+	for id in mg.alive_ids():
+		if id == me:
+			continue
+		var guest: Vector3 = mg.players[id].position
+		for i in 8:
+			var dir := Vector3(sin(TAU * i / 8.0), 0.0, cos(TAU * i / 8.0))
+			var at := guest + dir * 0.8
+			if absf(at.x) > mg.ROOM.x / 2.0 - 0.4 or absf(at.z) > mg.ROOM.y / 2.0 - 0.4:
+				continue
+			if mg.TABLES.any(func(tb: Vector3) -> bool: return absf(at.x - tb.x) < 0.95 and absf(at.z - tb.z) < 0.95):
+				continue
+			var p: Node3D = mg.players[me]
+			p.position = at
+			p.net_position = at
+			p.net_facing = atan2(-dir.x, -dir.z)
+			mg.debug_inputs[me] = {"move": Vector2.ZERO, "action": true}
+			return
+
+
+func _on_pushed(_by: int, victim: int) -> void:
+	if victim != 1:
+		_facts["pushed_guest"] = true
+		_note("host pushed the guest")
 
 
 ## The other player's live value as streamed to this peer (proves _live_rpc works both ways).
@@ -474,6 +518,10 @@ func _checks() -> Dictionary:
 			c["saw_other_player_move"] = float(_remote_peak.get("Firewater", 0.0)) > 2.0
 			c["saw_throw"] = _facts.has("saw_throw")
 			c["last_call_tab"] = final_rows.size() == 2
+			if role == "host":
+				c["pushed_guest"] = _facts.has("pushed_guest")
+			else:
+				c["got_pushed"] = _facts.has("got_pushed")
 			if role == "host":
 				c["guest_hit_host"] = _facts.has("guest_hit_host")
 				var fire: Array = _points.filter(func(p): return p.game == "Firewater")

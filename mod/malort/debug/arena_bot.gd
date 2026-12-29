@@ -41,7 +41,7 @@ func think(mg: Node, delta: float) -> Dictionary:
 		stop = KEEP_DISTANCE
 	else:
 		for item in mg.items.values():
-			if item.holder == mg.NOBODY and item.flight == null and not _in_fire(mg, item.node.position, 0.2) and (target == Vector3.INF
+			if item.holder == mg.NOBODY and item.flight == null and not item.falling and not _in_fire(mg, item.node.position, 0.2) and (target == Vector3.INF
 					or me.position.distance_to(item.node.position) < me.position.distance_to(target)):
 				target = item.node.position
 	var move := Vector2.ZERO
