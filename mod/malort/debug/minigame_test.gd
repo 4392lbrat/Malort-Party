@@ -40,6 +40,7 @@ var _arena_states: Array = []  # "BOB wet", "BOB burning"...
 var _events: Array = []  # malort_event emissions
 var _sudden: Dictionary = {}  # Firewater round 2: "shown", "fire"
 var _push: Dictionary = {}  # Firewater round 3: what happened, step by step
+var _shots_fired: Array = []  # bar games: {game, round, who} for every bartender shot
 
 
 func _ready() -> void:
@@ -102,6 +103,12 @@ func _on_minigame_ready(mg: Node) -> void:
 		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
 		_screenshot("%s_r%d_result" % [mg.name, mg.round_number], 1.5)
 		_note("%s round %d points %s" % [mg.name, mg.round_number, points]))
+	if mg.has_signal("bartender_shot"):
+		mg.bartender_shot.connect(func(id: int) -> void:
+			_shots_fired.append({"game": String(mg.name), "round": mg.round_number, "who": PLAYERS.get(id, id)})
+			_note("%s round %d: %s was shot" % [mg.name, mg.round_number, PLAYERS.get(id, id)])
+			_screenshot("%s_r%d_shot" % [mg.name, mg.round_number], 0.03)
+			_screenshot("%s_r%d_dead" % [mg.name, mg.round_number], 2.2))
 
 
 func _on_minigame_state(state_name: StringName, mg: Node) -> void:
@@ -382,6 +389,10 @@ func _finish(outcome: String) -> void:
 			and _has_event("ALICE", "last one standing", true),
 		"firewater_sudden_death": _sudden.has("shown") and _sudden.has("fire") and fire_points.size() >= 2,
 		"firewater_kill_ends_round": fire_points.size() >= 1 and fire_points[0].points.get(-1, 0) == 2 and fire_points[0].points.get(0, 0) == 0,
+		# BOB spills every pour (the house gun) and smashes in slide round 2 (the barkeep); ALICE never.
+		"pour_spiller_shot_each_round": _shots_fired.filter(func(s): return s.game == "SteadyPour" and s.who == "BOB").size() == ROUNDS,
+		"slide_smasher_shot": _shots_fired.any(func(s): return s.game == "SlideTheGlass" and s.who == "BOB" and s.round == 2),
+		"careful_player_never_shot": not _shots_fired.any(func(s): return s.who == "ALICE"),
 		"firewater_falling_item_stuns": _push.has("stunned"),
 		"firewater_push_knocks_back": float(_push.get("moved", 0.0)) > 1.0,
 		"firewater_push_knocks_item_loose": _push.get("held_before", false) and _push.get("dropped", false),

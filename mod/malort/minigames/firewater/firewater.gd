@@ -30,6 +30,8 @@ extends "res://malort/minigames/shared/arena_minigame.gd"
 ##   (_status_rpc: wet, dry, singed, burning). Speed effects read those states, so the peer that
 ##   moves a player slows it down itself.
 
+## Every peer: someone threw (for tests; a point-blank throw can land before a frame shows it).
+signal item_thrown(kind: String, thrower_id: int)
 ## Host: a thrown item came down (for tests). hit_id is NOBODY for the floor or a wall.
 signal item_landed(kind: String, at: Vector3, hit_id: int, thrower_id: int)
 ## Host: a push reached this player (for tests).
@@ -972,6 +974,7 @@ func _throw_rpc(item_id: int, player_id: int, from: Vector3, to: Vector3) -> voi
 	item.node.rotation = Vector3.ZERO
 	item.node.scale = Vector3.ONE
 	item.flight = {"from": from, "to": to, "t": 0.0, "host_t": 0.0, "thrower": player_id}
+	item_thrown.emit(item.kind, player_id)
 	var p: Node3D = players.get(player_id)
 	if p:
 		p.rig.throw()

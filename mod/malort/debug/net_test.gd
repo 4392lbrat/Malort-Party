@@ -161,9 +161,15 @@ func _on_minigame_ready(mg: Node) -> void:
 	if multiplayer.is_server() and mg.has_signal("item_landed"):
 		mg.item_landed.connect(func(kind: String, _at: Vector3, hit_id: int, thrower: int) -> void:
 			_note("%s thrown by %d hit %d" % [kind, thrower, hit_id])
-			if thrower != 1 and hit_id == 1:
-				_facts["guest_hit_host"] = true
-				mg.kill(1, thrower, "test"))
+			if thrower != 1 and hit_id == 1 and not _facts.has("guest_hit_host"):
+				_facts["guest_hit_host"] = thrower  # the kill waits for the push, see _drive_arena
+		)
+	if mg.has_signal("item_thrown"):  # every peer runs the throw
+		mg.item_thrown.connect(func(_kind: String, _by: int) -> void: _facts["saw_throw"] = true)
+	if mg.has_signal("bartender_shot"):
+		mg.bartender_shot.connect(func(id: int) -> void:
+			_facts["shot:%s:%d" % [mg.name, id]] = true
+			_note("%s: %d was shot" % [mg.name, id]))
 	if multiplayer.is_server():
 		mg.player_scores_finalized.connect(func(points: Dictionary) -> void:
 			_points.append({"game": String(mg.name), "round": mg.round_number, "points": points})
@@ -313,6 +319,12 @@ func _drive_arena(mg: Node) -> void:
 		mg.debug_inputs[me] = {"move": run}
 		if t > 3.0 and not _facts.has("pushed_guest"):
 			_try_push_guest(mg, me)
+		# A hit kills the host only once the push is in and the guest has had a second to feel it
+		# (a quick first throw would otherwise end the round before any push).
+		var pushed_ms: int = _facts.get("pushed_guest", 0)
+		if _facts.has("guest_hit_host") and ((pushed_ms > 0 and Time.get_ticks_msec() - pushed_ms > 1000) or t > 20.0):
+			mg.kill(me, int(_facts.guest_hit_host), "test")
+			return
 		if t > 45.0 and not mg.round_over:  # the guest never hit: end it (the checks then fail) rather than time out
 			for id in mg.alive_ids():
 				if id != me:
@@ -360,12 +372,12 @@ func _try_push_guest(mg: Node, me: int) -> void:
 
 func _on_pushed(_by: int, victim: int) -> void:
 	if victim != 1:
-		_facts["pushed_guest"] = true
+		_facts["pushed_guest"] = Time.get_ticks_msec()
 		_note("host pushed the guest")
 
 
 ## The other player's live value as streamed to this peer (proves _live_rpc works both ways).
-## Arena games: how far this peer saw the other player move, and whether it saw a throw.
+## Arena games: how far this peer saw the other player move (throws: the item_thrown hookup).
 func _watch_remote(mg: Node) -> void:
 	if mg.name == "Firewater":
 		for id in mg.players:
@@ -375,9 +387,6 @@ func _watch_remote(mg: Node) -> void:
 			if not _remote_start.has(id):
 				_remote_start[id] = at
 			_remote_peak["Firewater"] = maxf(float(_remote_peak.get("Firewater", 0.0)), at.distance_to(_remote_start[id]))
-		for item in mg.items.values():
-			if item.flight != null:
-				_facts["saw_throw"] = true
 		return
 	for id in mg.player_ids:
 		if id == _me():
@@ -449,6 +458,8 @@ func _checks() -> Dictionary:
 			c["both_games_played"] = _states_seen.has("SteadyPour:Finish") and _states_seen.has("SlideTheGlass:Finish")
 			c["saw_other_player_live"] = float(_remote_peak.get("SteadyPour", 0.0)) > 0.3
 			c["host_spilled_guest_never_slid"] = "SPILLED!" in texts and "NEVER SLID" in texts
+			c["house_gun_shot_host"] = _facts.has("shot:SteadyPour:1")  # every peer plays the death
+			c["nobody_else_shot"] = _facts.keys().filter(func(k): return str(k).begins_with("shot:")).size() == 1
 			c["callouts_shown"] = not _callouts.is_empty()
 			c["last_call_tab"] = final_rows.size() == 2
 			c["picker_landed_on_next_game"] = not _picks.is_empty() \

@@ -173,14 +173,63 @@ func game_prop(prop_name: String, parent: Node, pos: Vector3, height: float, yaw
 	return holder
 
 
+## A copy of one part of a game model: `node_name` and everything under it, posed as in the model,
+## scaled so its longest side is `length` and centred on the returned holder. The copied pieces keep
+## their names (find_child), so they can be animated. `orient` turns the model inside the holder (say,
+## so a gun's barrel runs along -Z, the way look_at points). null (with a warning) if the model lost it.
+func game_part(model_path: String, node_name: String, parent: Node, length: float, orient := Basis.IDENTITY) -> Node3D:
+	var source := _game_node(model_path, node_name)
+	if not source is Node3D:
+		return null
+	var xf := Transform3D.IDENTITY  # the part's transform within the model
+	var up: Node = source
+	while up != null and up != _models[model_path]:
+		xf = (up as Node3D).transform * xf
+		up = up.get_parent()
+	var copy: Node3D = source.duplicate()
+	copy.transform = xf
+	var boxes: Array = []
+	_mesh_boxes(copy, Transform3D.IDENTITY, boxes)
+	if boxes.is_empty():
+		return null
+	var box: AABB = boxes[0]
+	for b in boxes:
+		box = box.merge(b)
+	var s := length / maxf(maxf(box.size.x, box.size.y), maxf(box.size.z, 0.001))
+	var inner := Node3D.new()
+	inner.name = "Model"
+	inner.transform = Transform3D(orient, Vector3.ZERO) * Transform3D(Basis.from_scale(Vector3.ONE * s), -box.get_center() * s)
+	inner.add_child(copy)
+	var holder := Node3D.new()
+	holder.name = node_name.replace(" ", "_")
+	holder.add_child(inner)
+	parent.add_child(holder)
+	return holder
+
+
+func _mesh_boxes(node: Node, parent_xf: Transform3D, out: Array) -> void:
+	var xf := parent_xf * (node as Node3D).transform if node is Node3D else parent_xf
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh:
+		out.append(xf * (node as MeshInstance3D).get_aabb())
+	for child in node.get_children():
+		_mesh_boxes(child, xf, out)
+
+
 func _game_mesh(model_path: String, node_name: String) -> MeshInstance3D:
+	var found := _game_node(model_path, node_name)
+	if found != null and not found is MeshInstance3D:
+		push_warning("[Malort] game prop isn't a mesh, skipped: %s in %s" % [node_name, model_path])
+		return null
+	return found
+
+
+func _game_node(model_path: String, node_name: String) -> Node:
 	if not _models.has(model_path):
 		_models[model_path] = load(model_path).instantiate() if ResourceLoader.exists(model_path) else null
 	var model: Node = _models[model_path]
 	var found: Node = model.find_child(node_name, true, false) if model else null
-	if not found is MeshInstance3D:
+	if found == null:
 		push_warning("[Malort] game prop missing, skipped: %s in %s" % [node_name, model_path])
-		return null
 	return found
 
 
