@@ -11,6 +11,8 @@ func _init() -> void:
 	_steady_pour().save_png("res://malort/minigames/steady_pour/icon.png")
 	_slide_the_glass().save_png("res://malort/minigames/slide_the_glass/icon.png")
 	_firewater().save_png("res://malort/minigames/firewater/icon.png")
+	_shot_roulette().save_png("res://malort/minigames/shot_roulette/icon.png")
+	_bootlegging().save_png("res://malort/minigames/bootlegging/icon.png")
 	print("icons written")
 	quit()
 
@@ -76,4 +78,48 @@ func _firewater() -> Image:
 			var inner := absi(x - cx) < half - 11 and t > 0.45 and t < 0.92
 			if not inner:
 				img.set_pixel(x, y, INK)
+	return img
+
+
+## Three shot glasses, the middle one full, with a swap arrow arcing over the outer two.
+func _shot_roulette() -> Image:
+	var img := _new()
+	for i in 3:
+		_glass(img, 48 + i * 80, 150, 226, 32, 24, 0.72 if i == 1 else 0.0, 9)
+	img.fill_rect(Rect2i(10, 234, 236, 12), INK)  # the bar top
+	# The arc: half an ellipse from the left glass to the right one, arrowheads at both ends.
+	for a in range(0, 181):
+		var t := deg_to_rad(float(a))
+		var p := Vector2(128 - 80 * cos(t), 128 - 84 * sin(t))
+		img.fill_rect(Rect2i(int(p.x) - 5, int(p.y) - 5, 11, 11), INK)
+	for end in [48, 208]:
+		for row in 22:
+			img.fill_rect(Rect2i(end - 22 + row, 112 + row, 45 - row * 2, 1), INK)
+	return img
+
+
+## A square whiskey bottle in a searchlight: the lamp top right, its beam a solid wedge, the bottle
+## standing in it with a dark outline.
+func _bootlegging() -> Image:
+	var img := _new()
+	var lamp := Vector2(222, 34)
+	var a := (Vector2(-10, 150) - lamp).angle()  # the beam's two edges
+	var b := (Vector2(120, 270) - lamp).angle()
+	for y in SIZE:
+		for x in SIZE:
+			var to := Vector2(x, y) - lamp
+			var ang := to.angle()
+			if to.length() > 34 and ang >= minf(a, b) and ang <= maxf(a, b):
+				img.set_pixel(x, y, INK)
+	for y in range(-28, 29):  # the lamp: a disc
+		for x in range(-28, 29):
+			if Vector2(x, y).length() <= 28:
+				img.set_pixel(int(lamp.x) + x, int(lamp.y) + y, INK)
+	var shape := [Rect2i(40, 132, 80, 108), Rect2i(60, 104, 40, 30), Rect2i(69, 70, 22, 36), Rect2i(65, 62, 30, 10)]
+	var clear := Color(0, 0, 0, 0)
+	for r in shape:  # a gap round the bottle so it stands out of the light
+		img.fill_rect(r.grow(8), clear)
+	for r in shape:
+		img.fill_rect(r, INK)
+	img.fill_rect(Rect2i(52, 164, 56, 40), clear)  # label (cut out)
 	return img

@@ -35,6 +35,8 @@ Bootstrap never opens this scene in release builds, so `--malort-net-test=host|j
 | `drop-give` | The guest quits during its own give turn; the turn ends at once and its tab row stays |
 | `reconnect` | The guest leaves and a new process rejoins as it; the score, the drink tab and `_config_rpc` follow |
 | `firewater` | Arena movement syncs both ways; a guest's throw is resolved by the host and seen by both |
+| `roulette` | Both peers play the same shuffle from the host's params; picks stream both ways; each peer shows only its own first-person view |
+| `bootlegging` | Phases from the host reach both peers; a host shove is applied by the guest's own peer; the guest braces a second shove from what it sees, and the host bounces into the light (the kill is the guest's); the host spots movement under the light from synced positions; pickups, the shot and the escape show on both |
 
 Gotcha for code-built `MultiplayerSynchronizer`s (our arena players): one that starts before every peer has built its node can reach a peer where that path doesn't exist yet. Godot then never resolves the path there, so that player never syncs, with only a one-off "Node not found …/Sync" error. `arena_player.gd` adds its synchronizer in `start_sync()`, called when the host's round params arrive.
 

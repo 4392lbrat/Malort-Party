@@ -16,6 +16,16 @@ extends Node
 ##   firewater  one round of the arena game: the host runs about, then steps up and pushes the guest
 ##              (whose own peer must apply the knockback); the guest fetches an item and throws it at
 ##              the host until it hits. Each peer must see the other move and the throw.
+##   roulette   one round of Shot Roulette, each peer playing the shuffle from the host's params: the
+##              guest follows the Malort and dies of it, the host dodges it and locks in first. Each
+##              peer must see the other's pick move, the guest's death, and only its own view.
+##   bootlegging one round of the stop-and-go run: the host steps up behind the guest and shoves it
+##              while the fed's back is turned (the guest's own peer applies the knockback). At the first
+##              warning it steps up behind the guest again and shoves once the light is on: the guest
+##              braces when it sees the wind-up, so the host bounces back into the light, is shot, and
+##              the kill is the guest's. The guest only moves while the fed looks away, from its own copy
+##              of the phases, grabs whiskey and reaches the truck. Each peer must see the other move,
+##              the bounce, the shot and the escape.
 ## Each process writes user://malort_net_test_<role>[2].json; the launcher checks and compares them.
 ##
 ## `-- --malort-net-lobby` only opens the developer lobby, for hands-on play.
@@ -28,6 +38,8 @@ const PLAYLISTS: Dictionary = {
 	"drop-give": [["SteadyPour", 1], ["SlideTheGlass", 1]],
 	"reconnect": [["SteadyPour", 2], ["SlideTheGlass", 1]],
 	"firewater": [["Firewater", 1]],
+	"roulette": [["ShotRoulette", 1]],
+	"bootlegging": [["Bootlegging", 1]],
 }
 const REFUSE_VERSION_MISMATCH: int = 1  # NetworkManager.RefuseReason.VersionMismatch
 const ArenaBot = preload("res://malort/debug/arena_bot.gd")
@@ -166,6 +178,29 @@ func _on_minigame_ready(mg: Node) -> void:
 		)
 	if mg.has_signal("item_thrown"):  # every peer runs the throw
 		mg.item_thrown.connect(func(_kind: String, _by: int) -> void: _facts["saw_throw"] = true)
+	if mg.has_signal("malort_downed"):  # every peer plays the reveal
+		mg.malort_downed.connect(func(id: int) -> void:
+			_facts["downed:%d" % id] = true
+			_note("ShotRoulette: %d downed the Malort" % id))
+	if mg.has_signal("shot_by_fed"):  # every peer plays the shot, the escape and the phases
+		mg.shot_by_fed.connect(func(id: int) -> void:
+			_facts["fed_shot:%d" % id] = true
+			_note("Bootlegging: the fed shot %d" % id))
+		mg.escaped.connect(func(id: int, points: int) -> void:
+			_facts["escaped:%d" % id] = points
+			_facts["bottles:%d" % id] = int(mg.carried.get(id, 0))
+			_note("Bootlegging: %d reached the truck for %d" % [id, points]))
+		mg.phase_changed.connect(func(p: int) -> void: _facts["phase:%d" % p] = true)
+		mg.shove_started.connect(func(id: int) -> void:
+			if id != _me() and mg.phase == mg.FREEZE and not _facts.has("brace_at"):
+				_facts["brace_at"] = Time.get_ticks_msec() + 120)  # the guest sees it coming: brace
+		mg.shove_landed.connect(func(pusher: int, _hits: Array, braced_by: int) -> void:
+			if braced_by != mg.NOBODY:
+				_facts["bounced:%d" % pusher] = braced_by
+				_note("Bootlegging: %d's shove bounced off %d" % [pusher, braced_by]))
+		if multiplayer.is_server():
+			mg.malort_event.connect(func(id: int, _units: int, reason: String, _give: bool) -> void:
+				_facts["event:%s:%d" % [reason, id]] = true)
 	if mg.has_signal("bartender_shot"):
 		mg.bartender_shot.connect(func(id: int) -> void:
 			_facts["shot:%s:%d" % [mg.name, id]] = true
@@ -181,6 +216,12 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 	if state_name == &"Play":
 		_play_started_ms = Time.get_ticks_msec()
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
+		if mg.name == "ShotRoulette":  # first-person views: this peer's own player only
+			var grid: Node = mg._views.get_child(0) if mg._views else null
+			_facts["views"] = grid.get_child_count() if grid else 0
+		for id in mg.player_ids:
+			if id != 1:
+				_facts["guest"] = id
 		if role == "join" and scenario == "drop-play" and mg.name == "SteadyPour":
 			get_tree().create_timer(1.0).timeout.connect(_drop.bind("mid-pour"))
 	elif state_name == &"Finish" and "_station_labels" in mg:
@@ -289,7 +330,13 @@ func _drive(mg: Node) -> void:
 	if mg.name == "Firewater":
 		_drive_arena(mg)
 		return
+	if mg.name == "Bootlegging":
+		_drive_bootleg(mg, me)
+		return
 	if mg.is_done(me) or not me in mg.player_ids:
+		return
+	if mg.name == "ShotRoulette":
+		_drive_roulette(mg, me)
 		return
 	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
 	var aim := _aims(mg)
@@ -305,6 +352,24 @@ func _drive(mg: Node) -> void:
 		elif t > 0.5:
 			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
 			mg.debug_inputs[me] = mg._power.get(me, 0.0) < want - 0.04  # power only climbs
+
+
+## Shot Roulette, from this peer's own copy of the shuffle: the guest follows the Malort, the host
+## goes for the cup after it and locks in first. A pick that starts on its target takes a detour
+## first, so the other peer always sees it move.
+func _drive_roulette(mg: Node, me: int) -> void:
+	if not mg.picking():
+		return
+	var n: int = mg.params.cups
+	var target: int = mg.malort_slot() if role == "join" else (mg.malort_slot() + 1) % n
+	if not _facts.has("pick_ms"):
+		_facts["pick_ms"] = Time.get_ticks_msec()
+		mg.debug_cursor[me] = target if target != mg._cursor.get(me) else (target + 1) % n
+	var t := (Time.get_ticks_msec() - int(_facts.pick_ms)) / 1000.0
+	if t > 0.8:
+		mg.debug_cursor[me] = target
+	var lock_at := 1.4 if role == "host" else 2.4
+	mg.debug_inputs[me] = t > lock_at and mg._cursor.get(me) == target
 
 
 ## Firewater: the host runs a lap and stops; the guest fetches the nearest item, walks up to the
@@ -370,6 +435,64 @@ func _try_push_guest(mg: Node, me: int) -> void:
 			return
 
 
+## Bootlegging (see the header). Directions: x = right, y = toward the camera (down the alley).
+func _drive_bootleg(mg: Node, me: int) -> void:
+	var p: Node3D = mg.players.get(me)
+	if p == null or not mg.is_alive(me) or mg.escaped_ids.has(me):
+		return
+	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
+	if role == "host":
+		var guest_id: int = mg.player_ids.filter(func(id): return id != me).front()
+		var guest: Node3D = mg.players[guest_id]
+		if t > 0.8 and not _facts.has("shove_at") and mg.phase == mg.SNEAK:
+			_facts["shove_at"] = t  # right behind the guest, facing up the alley
+			var at: Vector3 = guest.position + Vector3(0, 0, 0.8)
+			p.position = at
+			p.net_position = at
+			p.net_facing = PI
+			mg.debug_inputs[me] = {"move": Vector2.ZERO, "action": true}
+			_note("host shoves the guest")
+			return
+		mg.debug_inputs[me] = {"move": Vector2.ZERO}
+		if mg.phase == mg.WARN and _facts.has("shove_at") and not _facts.has("second_at"):
+			_facts["second_at"] = t  # behind the guest again, while it stops for the warning
+			var at2: Vector3 = guest.position + Vector3(0, 0, 0.8)
+			p.position = at2
+			p.net_position = at2
+			p.net_facing = PI
+		elif mg.phase == mg.FREEZE and _facts.has("second_at") and not _facts.has("second_shove"):
+			if not _facts.has("freeze_at"):
+				_facts["freeze_at"] = t
+			elif t - float(_facts.freeze_at) > 0.7:  # the light's been on a while: shove
+				_facts["second_shove"] = t
+				mg.debug_inputs[me]["action"] = true
+				_note("host shoves the guest under the light")
+		return
+	if p.knock_velocity.length() > 1.0 and not _facts.has("got_pushed"):
+		_facts["got_pushed"] = true  # the host's shove reached this peer, which moves this player
+		_note("shoved by the host")
+	if mg.phase != mg.SNEAK:
+		mg.debug_inputs[me] = {"move": Vector2.ZERO}
+		if _facts.has("brace_at") and not _facts.has("braced") and Time.get_ticks_msec() >= int(_facts.brace_at):
+			_facts["braced"] = true
+			mg.debug_inputs[me]["brace"] = true
+			_note("guest braces")
+		return
+	if not _facts.has("got_pushed") and t < 2.5:  # wait for the host's first shove (no dodging it)
+		mg.debug_inputs[me] = {"move": Vector2.ZERO}
+		return
+	var goal := Vector3(clampf(p.position.x, -1.5, 1.5), 0, mg.FINISH_Z - 2.0)  # the truck, or a bottle on the way
+	var best := 1e9
+	for i in mg.bottles:
+		var b: Vector3 = mg.bottles[i].position
+		if absf(b.x) < 2.2 and b.z < p.position.z + 0.3 and absf(b.x - p.position.x) < 2.5 \
+				and Vector2(b.x - p.position.x, b.z - p.position.z).length() < best:
+			best = Vector2(b.x - p.position.x, b.z - p.position.z).length()
+			goal = b
+	var to := Vector2(goal.x - p.position.x, goal.z - p.position.z)
+	mg.debug_inputs[me] = {"move": to.normalized() if to.length() > 0.05 else Vector2.ZERO}
+
+
 func _on_pushed(_by: int, victim: int) -> void:
 	if victim != 1:
 		_facts["pushed_guest"] = Time.get_ticks_msec()
@@ -379,14 +502,23 @@ func _on_pushed(_by: int, victim: int) -> void:
 ## The other player's live value as streamed to this peer (proves _live_rpc works both ways).
 ## Arena games: how far this peer saw the other player move (throws: the item_thrown hookup).
 func _watch_remote(mg: Node) -> void:
-	if mg.name == "Firewater":
+	if mg.name == "ShotRoulette":  # the other player's pick, moved off its first cup
+		for id in mg.player_ids:
+			if id != _me() and mg.picking():
+				if not _remote_start.has(id):
+					_remote_start[id] = mg._cursor.get(id)
+				elif mg._cursor.get(id) != _remote_start[id]:
+					_facts["saw_other_pick_move"] = true
+		return
+	if mg.name in ["Firewater", "Bootlegging"]:
+		var key := String(mg.name)
 		for id in mg.players:
 			if id == _me():
 				continue
 			var at: Vector3 = mg.players[id].position
 			if not _remote_start.has(id):
 				_remote_start[id] = at
-			_remote_peak["Firewater"] = maxf(float(_remote_peak.get("Firewater", 0.0)), at.distance_to(_remote_start[id]))
+			_remote_peak[key] = maxf(float(_remote_peak.get(key, 0.0)), at.distance_to(_remote_start[id]))
 		return
 	for id in mg.player_ids:
 		if id == _me():
@@ -524,6 +656,34 @@ func _checks() -> Dictionary:
 				c["saw_rules_page"] = _facts.has("saw_rules_page")
 				c["played_slide"] = _states_seen.has("SlideTheGlass:Finish")
 				c["last_call_tab"] = final_rows.size() == 2
+		"roulette":
+			var guest: int = me if role == "join" else int(_facts.get("guest", -999))
+			c["played"] = _states_seen.has("ShotRoulette:Finish")
+			c["one_first_person_view"] = int(_facts.get("views", 0)) == 1
+			c["saw_other_pick_move"] = _facts.has("saw_other_pick_move")
+			c["saw_guest_down_it"] = _facts.has("downed:%d" % guest) and not _facts.has("downed:1")
+			c["last_call_tab"] = final_rows.size() == 2
+			if role == "host":
+				var rr: Array = _points.filter(func(p): return p.game == "ShotRoulette")
+				c["guest_0_host_1"] = rr.size() == 1 and int(rr[0].points.get(guest, -1)) == 0 \
+					and int(rr[0].points.get(1, 0)) == 1
+		"bootlegging":
+			var guest: int = me if role == "join" else int(_facts.get("guest", -999))
+			c["played"] = _states_seen.has("Bootlegging:Finish")
+			c["saw_other_player_move"] = float(_remote_peak.get("Bootlegging", 0.0)) > 2.0
+			c["saw_all_phases"] = _facts.has("phase:0") and _facts.has("phase:1") and _facts.has("phase:2")
+			c["saw_host_shot"] = _facts.has("fed_shot:1") and _facts.keys().filter(func(k): return str(k).begins_with("fed_shot:")).size() == 1
+			c["saw_guest_escape_with_whiskey"] = int(_facts.get("bottles:%d" % guest, 0)) >= 1 \
+				and int(_facts.get("escaped:%d" % guest, 0)) == int(_facts.get("bottles:%d" % guest, 0)) + 1
+			c["saw_host_bounce_off_guest"] = int(_facts.get("bounced:1", -999)) == guest
+			c["last_call_tab"] = final_rows.size() == 2
+			if role == "host":
+				var br: Array = _points.filter(func(p): return p.game == "Bootlegging")
+				c["guest_banked_and_got_the_kill_host_0"] = br.size() == 1 and int(br[0].points.get(1, -1)) == 0 \
+					and int(br[0].points.get(guest, 0)) == int(_facts.get("escaped:%d" % guest, -1)) + 1
+				c["bounce_kill_event"] = _facts.has("event:bounced someone into the light:%d" % guest)
+			else:
+				c["got_pushed"] = _facts.has("got_pushed")
 		"firewater":
 			c["played"] = _states_seen.has("Firewater:Finish")
 			c["saw_other_player_move"] = float(_remote_peak.get("Firewater", 0.0)) > 2.0

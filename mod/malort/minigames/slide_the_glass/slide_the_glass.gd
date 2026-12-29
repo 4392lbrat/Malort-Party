@@ -50,7 +50,6 @@ const SND_SMASH := [AUDIO + "glass_smash_1.ogg", AUDIO + "glass_smash_2.ogg", AU
 const SND_SWING := "res://minigames/junk_platform/audio/junk platform throw debris.ogg"
 const SND_RACK := "res://audio/sfx/manufacture_gun_reload.ogg"
 const KEEP_GUN_LENGTH := 0.75
-const KEEP_LOOK := {"customization": ["tophat", "sunglasses", "red"]}  # read like a player's presence
 
 var _charge: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
 var _full_s: Dictionary = {}  # controlling peer: id -> seconds held at full power
@@ -126,13 +125,8 @@ func build_scene() -> void:
 
 ## The head barkeep: past the far end of the bar, watching the lanes, his gun held low in both hands.
 func _build_keep(back: float) -> void:
-	_keep = character(self, KEEP_LOOK, Vector3(EDGE_X + 1.05, 0, back + 1.0), -90.0)
-	_keep.name = "HeadBarkeep"
+	_keep = head_barkeep(self, Vector3(EDGE_X + 1.05, 0, back + 1.0), -90.0)
 	_keep_rig = rig_of(_keep)
-	# Every suit colour is a player's, so shade him dark: he never reads as one of them.
-	var mesh: GeometryInstance3D = _keep.get_node_or_null("Armature/Skeleton3D/character mesh")
-	if mesh:
-		mesh.material_overlay = material(Color(0.03, 0.025, 0.03), 0.6)
 	_keep_gun = game_gun("firearm", self, KEEP_GUN_LENGTH)
 	for grip in [["GripR", Vector3(0.0, -0.1, 0.16)], ["GripL", Vector3(0.0, -0.06, -0.14)]]:
 		var g := Node3D.new()
@@ -247,7 +241,11 @@ func build_station(index: int, id: int, presence) -> void:
 	omni.light_energy = 0.6
 	omni.omni_range = 4.0
 	root.add_child(omni)
-	station_label(root, id, presence, Vector3(START_X - 0.6, 2.15, 0))
+	# Beside them at the lane's height, not overhead: above their heads, a full lobby's labels
+	# pile onto the lane behind.
+	var tag := station_label(root, id, presence, Vector3(START_X - 0.95, COUNTER_Y + 0.3, 0))
+	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	tag.pixel_size = 0.0036
 	_power[id] = 0.0
 	_strain[id] = 0.0
 

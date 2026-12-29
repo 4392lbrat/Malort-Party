@@ -23,6 +23,16 @@ const MINIGAMES: Dictionary = {
 		"brief": "Vodka and matches fall from the sky: mind the shadows. Run over one to grab it, then throw it. Empty-handed, push: they drop what they carry. Last one standing.\n\nA bottle soaks the floor and anyone it hits. A match lights anything wet.\nFire singes you if you're dry, and burns you if you're wet.",
 		"controls": [["MOVE", 6, 13], ["THROW / PUSH", 0, 17]],
 	},
+	"ShotRoulette": {
+		"icon": "res://malort/minigames/shot_roulette/icon.png",
+		"brief": "Watch the barkeep pour the Malort into one shot. He covers them all and shuffles them.\n\nPick a shot and lock it in before time runs out. Several players can pick the same shot.\nPick the Malort and you have to drink it. Nobody picks it? The barkeep drinks it himself.\nThe shuffle gets faster every round.",
+		"controls": [["PICK A SHOT", 6, 13], ["LOCK IN", 0, 17]],
+	},
+	"Bootlegging": {
+		"icon": "res://malort/minigames/bootlegging/icon.png",
+		"brief": "Run the whiskey up the alley to the getaway truck before dawn.\n\nWhile the fed on the tower has his back turned, sneak, and walk over bottles to grab them. Every bottle slows you down.\nWhen his searchlight comes on, FREEZE. Move and he shoots you dead.\nShove someone while the light is on and their death is yours. Watch for a shove coming and BRACE: it bounces off and the shover goes flying instead.\nEvery bottle you get onto the truck is a point. First there gets one more.",
+		"controls": [["SNEAK", 6, 13], ["SHOVE", 0, 17], ["BRACE", 1, 16]],
+	},
 }
 
 
