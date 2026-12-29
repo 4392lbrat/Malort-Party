@@ -3,14 +3,16 @@ extends Node
 ## Purely cosmetic: every peer drives its own copy from state it already has, so nothing here syncs.
 ##   set_base()   the loop to play when nothing else is (idle, running)
 ##   action()     a one-shot borrowed from the game's other minigames (flinch, death)
-##   reach()      put a hand on something (IK: SkeletonIK3D, as the game's own minigames do)
-##   throw(), cheer(), facepalm(), hands_up(), shake_head(), lean(): moves built from the above
+##   reach()      put a hand on something (two-bone IK with a hinged elbow: arm_ik.gd)
+##   throw(), shove_windup(), shove(), brace(), cheer(), facepalm(), hands_up(), shake_head(),
+##   lean(): moves built from the above
 ##   nudge() / pose()  extra bone rotations on top, eased or set every frame
 ##
 ## Skeleton space on this character: +X forward, +Y up, +Z the character's right; about 4.4 units
 ## tall with the hips at the origin. Arms are short: a hand reaches ~0.5 m from the shoulder.
 
 const BoneNudge = preload("res://malort/minigames/shared/bone_nudge.gd")
+const ArmIK = preload("res://malort/minigames/shared/arm_ik.gd")
 
 const DUCK_GLB := "res://minigames/duck_hunt/models/anim_duck animations2/anim_duck animations2.glb"
 ## Borrowed animations (they target Armature/Skeleton3D, like our character): name -> an Animation
@@ -23,8 +25,8 @@ const BORROWED := {
 }
 const LIBRARY := "malort"
 const BLEND := 0.2
-## Where elbows point while a hand is placed by IK (skeleton space): back and out.
-const ELBOWS := {"R": Vector3(-1.0, 1.0, 1.2), "L": Vector3(-1.0, 1.0, -1.2)}
+## Where elbows point while a hand is placed by IK (skeleton space): down, back and out.
+const ELBOWS := {"R": Vector3(-0.6, -1.0, 0.7), "L": Vector3(-0.6, -1.0, -0.7)}
 
 static var _borrowed_cache: Dictionary = {}  # name -> Animation
 
@@ -41,8 +43,7 @@ var _final := false  # a pose that stays for good (death)
 var _model_y := 0.0
 var _nudge: SkeletonModifier3D
 var _nudge_tweens: Dictionary = {}  # bone index -> Tween
-var _ik: Dictionary = {}  # side ("L"/"R") -> SkeletonIK3D
-var _ik_marker: Dictionary = {}  # side -> Node3D the IK follows (world space)
+var _ik: Dictionary = {}  # side ("L"/"R") -> ArmIK
 var _ik_goal: Dictionary = {}  # side -> [Node3D or Vector3, in skeleton space?]
 var _ik_tweens: Dictionary = {}
 var _hands: Dictionary = {}  # side -> BoneAttachment3D
@@ -154,7 +155,8 @@ func hand(side: String = "R") -> Node3D:
 	return _hands[side]
 
 
-## Put a hand on target (a Node3D to follow, or a world point) over `seconds`.
+## Put a hand on target (a Node3D to follow, or a world point) over `seconds`. elbow: the way the
+## elbow points, in skeleton space (+X forward, +Y up, +Z the character's right).
 func reach(side: String, target, seconds: float = 0.15, elbow: Vector3 = Vector3.INF) -> void:
 	_reach(side, [target, false], seconds, elbow)
 
@@ -168,35 +170,25 @@ func release(side: String = "", seconds: float = 0.25) -> void:
 
 func _reach(side: String, goal: Array, seconds: float, elbow: Vector3) -> void:
 	var ik := _get_ik(side)
-	ik.magnet = ELBOWS[side] if elbow == Vector3.INF else elbow
+	ik.pole = ELBOWS[side] if elbow == Vector3.INF else elbow
 	_ik_goal[side] = goal
-	_update_marker(side)
+	_update_target(side)
 	_ik_weight(side, 1.0, seconds)
 
 
-func _get_ik(side: String) -> SkeletonIK3D:
+func _get_ik(side: String) -> ArmIK:
 	if not _ik.has(side):
-		var marker := Node3D.new()
-		marker.name = "Reach" + side
-		marker.top_level = true
-		model.add_child(marker)
-		_ik_marker[side] = marker
-		var ik := SkeletonIK3D.new()
+		var ik := ArmIK.new()
 		ik.name = "IK" + side
-		ik.root_bone = "upper_arm." + side
-		ik.tip_bone = "hand." + side
-		ik.override_tip_basis = false
-		ik.use_magnet = true
 		ik.influence = 0.0
-		skeleton.add_child(ik)
-		ik.target_node = ik.get_path_to(marker)
-		ik.start()
+		skeleton.add_child(ik)  # after the nudges, so hands still land where they aim
+		ik.setup(side)
 		_ik[side] = ik
 	return _ik[side]
 
 
 func _ik_weight(side: String, weight: float, seconds: float) -> void:
-	var ik: SkeletonIK3D = _ik[side]
+	var ik: ArmIK = _ik[side]
 	if _ik_tweens.has(side):
 		_ik_tweens[side].kill()
 	var tween := create_tween()
@@ -206,21 +198,25 @@ func _ik_weight(side: String, weight: float, seconds: float) -> void:
 		tween.tween_callback(_ik_goal.erase.bind(side))
 
 
-func _update_marker(side: String) -> void:
+## Moves the IK target to the goal: a node, a world point, or a point in skeleton space.
+func _update_target(side: String) -> void:
 	var goal: Array = _ik_goal[side]
-	var marker: Node3D = _ik_marker[side]
+	if goal[1]:
+		_ik[side].target = goal[0]
+		return
+	var world: Vector3
 	if goal[0] is Node3D:
-		if is_instance_valid(goal[0]):
-			marker.global_position = goal[0].global_position
-	elif goal[1]:
-		marker.global_position = skeleton.global_transform * (goal[0] as Vector3)
+		if not is_instance_valid(goal[0]):
+			return
+		world = goal[0].global_position
 	else:
-		marker.global_position = goal[0]
+		world = goal[0]
+	_ik[side].target = skeleton.global_transform.affine_inverse() * world
 
 
 func _process(_delta: float) -> void:
 	for side in _ik_goal:
-		_update_marker(side)
+		_update_target(side)
 
 
 # --- Reactions -------------------------------------------------------------------------------
@@ -230,7 +226,7 @@ func hands_up(seconds: float = 0.0) -> void:
 	_reaction_token += 1
 	for side in ["L", "R"]:
 		var z := 0.75 if side == "R" else -0.75
-		_reach(side, [Vector3(0.35, 3.05, z), true], 0.18, Vector3(0.0, 2.0, z * 2.4))
+		_reach(side, [Vector3(0.35, 3.05, z), true], 0.18, Vector3(0.0, -0.3, z * 1.3))
 	if seconds > 0.0:
 		get_tree().create_timer(seconds).timeout.connect(_end_reaction.bind(_reaction_token))
 
@@ -238,14 +234,34 @@ func hands_up(seconds: float = 0.0) -> void:
 ## An overhand throw with the right arm: wind up behind the head, snap forward, let go.
 func throw() -> void:
 	_reaction_token += 1
-	_reach("R", [Vector3(-0.5, 2.8, 0.9), true], 0.08, Vector3(-1.0, 2.0, 1.6))
+	_reach("R", [Vector3(-0.5, 2.8, 0.9), true], 0.08, Vector3(0.3, 0.3, 1.0))
 	get_tree().create_timer(0.1).timeout.connect(_throw_release.bind(_reaction_token))
 	get_tree().create_timer(0.35).timeout.connect(_end_reaction.bind(_reaction_token))
 
 
 func _throw_release(token: int) -> void:
 	if token == _reaction_token:
-		_reach("R", [Vector3(1.6, 2.2, 0.5), true], 0.09, Vector3(0.0, 1.0, 1.6))
+		_reach("R", [Vector3(1.6, 2.2, 0.5), true], 0.09, Vector3(0.0, -0.5, 1.0))
+
+
+## Getting ready to shove: both hands drawn back to the chest, leaning back. shove() follows.
+func shove_windup() -> void:
+	_reaction_token += 1
+	for side in ["L", "R"]:
+		var z := 0.45 if side == "R" else -0.45
+		_reach(side, [Vector3(0.15, 1.6, z), true], 0.1, Vector3(-1.0, -0.3, z * 2.0))
+	nudge("spine", Vector3(0, 0, 18), 0.1)
+
+
+## Braced for a hit: forearms up in front of the chest, leaning in, for `seconds`.
+func brace(seconds: float) -> void:
+	_reaction_token += 1
+	for side in ["L", "R"]:
+		var z := 0.2 if side == "R" else -0.2
+		_reach(side, [Vector3(0.8, 2.35, z), true], 0.05, Vector3(0.2, -1.0, z * 4.0))
+	nudge("spine", Vector3(0, 0, -16), 0.05)
+	nudge("head", Vector3(0, 0, -8), 0.05)
+	get_tree().create_timer(seconds).timeout.connect(_end_reaction.bind(_reaction_token))
 
 
 ## A two-handed shove: both palms out at chest height, leaning in, then back.
@@ -253,7 +269,7 @@ func shove() -> void:
 	_reaction_token += 1
 	for side in ["L", "R"]:
 		var z := 0.4 if side == "R" else -0.4
-		_reach(side, [Vector3(1.7, 2.15, z), true], 0.07, Vector3(-0.5, 0.6, z * 4.0))
+		_reach(side, [Vector3(1.7, 2.15, z), true], 0.07, Vector3(-0.3, -1.0, z * 2.0))
 	nudge("spine", Vector3(0, 0, -12), 0.08)
 	get_tree().create_timer(0.3).timeout.connect(_end_reaction.bind(_reaction_token))
 
@@ -297,7 +313,7 @@ func cheer() -> void:
 ## A hand to the face, head down.
 func facepalm() -> void:
 	_reaction_token += 1
-	_reach("R", [Vector3(0.45, 2.1, 0.12), true], 0.2, Vector3(1.0, 1.0, 1.0))
+	_reach("R", [Vector3(0.45, 2.1, 0.12), true], 0.2, Vector3(0.5, -1.0, 0.5))
 	nudge("head", Vector3(0, 0, -20), 0.25)
 	nudge("spine", Vector3(0, 0, -8), 0.25)
 	get_tree().create_timer(1.6).timeout.connect(_end_reaction.bind(_reaction_token))

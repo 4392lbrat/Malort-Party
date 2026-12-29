@@ -6,6 +6,7 @@ const Rules = preload("res://malort/drinking/rules.gd")
 const Tally = preload("res://malort/drinking/tally.gd")
 const MinigameRules = preload("res://malort/drinking/minigame_rules.gd")
 const Ranking = preload("res://malort/minigames/shared/ranking.gd")
+const Cups = preload("res://malort/minigames/shot_roulette/cups.gd")
 
 var _failures: int = 0
 
@@ -26,6 +27,7 @@ func _init() -> void:
 	_test_tally()
 	_test_minigame_rules()
 	_test_ranking()
+	_test_cups()
 	print("RESULT: %s (%d failures)" % ["PASS" if _failures == 0 else "FAIL", _failures])
 	quit(1 if _failures else 0)
 
@@ -100,7 +102,7 @@ class FakeDirector:
 const WHITELISTED: PackedStringArray = ["ChiselGauntlet", "ExplodingCollarRace", "EscalatorPit",
 	"ManufactureGun", "SmokeBreak", "DiscoDodge", "KnifeAtTheOffice", "TrainRace", "DuckHunt",
 	"GreenPea", "DvdRoomba", "JunkPlatform", "SpineBreaker", "ForkliftCertified", "BurnRecycle",
-	"SteadyPour", "SlideTheGlass", "Firewater"]
+	"SteadyPour", "SlideTheGlass", "Firewater", "ShotRoulette", "Bootlegging"]
 
 
 func _test_minigame_rules() -> void:
@@ -197,3 +199,26 @@ func _test_ranking() -> void:
 	_check(p[3] == 0 and p[4] == 0, "busts beat nobody, even with a small error")
 	var tie := Ranking.score({1: {"error": 0.05, "bust": false}, 2: {"error": 0.05, "bust": false}})
 	_check(tie[1] == 0 and tie[2] == 0, "ties score the same")
+
+
+func _test_cups() -> void:
+	var swaps := [[0, 1], [1, 2], [0, 2]]
+	_check(Cups.slots_after(3, swaps, 0) == [0, 1, 2], "no swaps: cups stay put")
+	_check(Cups.slots_after(3, swaps, 1) == [1, 0, 2], "first swap trades slots 0 and 1")
+	_check(Cups.track(0, 3, swaps) == 0 and Cups.track(1, 3, swaps) == 2 and Cups.track(2, 3, swaps) == 1, "track follows a cup")
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for cups in [3, 5, 9]:
+		var s := Cups.make_swaps(rng, cups, 40)
+		_check(s.size() == 40, "make_swaps count (%d cups)" % cups)
+		var ok := true
+		for i in s.size():
+			var gap: int = s[i][1] - s[i][0]
+			ok = ok and gap >= 1 and gap <= 2 and s[i][0] >= 0 and s[i][1] < cups and (i == 0 or s[i] != s[i - 1])
+		_check(ok, "swaps are in reach, in range and never repeat (%d cups)" % cups)
+		var order := Cups.slots_after(cups, s, s.size())
+		var sorted := order.duplicate()
+		sorted.sort()
+		_check(sorted == range(cups), "every slot holds one cup (%d cups)" % cups)
+	var p := Cups.points({-1: 0, 0: 2, 1: Cups.NO_PICK}, 2)
+	_check(p[-1] == 1 and p[0] == 0 and p[1] == 0, "dodgers score 1; the Malort pick and no pick score 0")

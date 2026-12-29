@@ -32,6 +32,9 @@ const TEXTS: Dictionary = {
 	"SteadyPour": ["Spilled: drink {n}", "Perfect pour: give {n}"],
 	"SlideTheGlass": ["Glass off the end: drink {n}", "Perfect slide: give {n}"],
 	"Firewater": ["Burned: drink {n}", "Set yourself on fire: drink {2n}", "Every kill: give {n}", "Last one standing: give {n}"],
+	"ShotRoulette": ["Picked the Malort: drink {2n}", "First to lock in and dodged it: give {n}"],
+	"Bootlegging": ["Shot by the fed: drink {2n}", "Caught at dawn: drink {n}", "First to the truck: give {n}",
+		"Shoved someone into the light: give {n}", "Bounced someone into the light: give {n}"],
 }
 
 const PENALTIES_PER_DRINK: int = 3

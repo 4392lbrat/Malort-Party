@@ -138,8 +138,8 @@ func bubbles(parent: Node) -> CPUParticles3D:
 	return p
 
 
-## A one-off puff of grey gun smoke at the parent's origin; it frees itself.
-func smoke_puff(parent: Node, amount: int) -> void:
+## A one-off puff of smoke at the parent's origin (grey gun smoke unless `tint` is given); it frees itself.
+func smoke_puff(parent: Node, amount: int, tint: Color = Color(0.75, 0.72, 0.68)) -> void:
 	var p := CPUParticles3D.new()
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.09, 0.09)
@@ -162,7 +162,7 @@ func smoke_puff(parent: Node, amount: int) -> void:
 	p.scale_amount_min = 0.8
 	p.scale_amount_max = 2.2
 	var ramp := Gradient.new()
-	ramp.colors = PackedColorArray([Color(0.75, 0.72, 0.68, 0.75), Color(0.5, 0.5, 0.5, 0.0)])
+	ramp.colors = PackedColorArray([Color(tint, 0.75), Color(tint * 0.66, 0.0)])
 	p.color_ramp = ramp
 	parent.add_child(p)
 	p.emitting = true

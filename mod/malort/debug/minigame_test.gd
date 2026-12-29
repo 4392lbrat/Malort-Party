@@ -9,11 +9,27 @@ extends Node
 ## Round 2 skips straight to sudden death, which must light puddles and end the round.
 ## Round 3: a matchbox drops on BOB (stunned), he's handed it and soaked, and ALICE pushes him into a
 ## fire nobody lit: he drops it, slides back and burns, and the kill is ALICE's.
+## Then two rounds of Shot Roulette: BOB follows the Malort and dies of it, then everyone dodges it and
+## the barkeep downs it; ALICE locks in first both times.
+## Then two rounds of Bootlegging: ALICE only moves while the fed has his back turned, grabs whiskey
+## and reaches the truck first; BOB never stops in round 1 (shot), and in round 2 ALICE shoves him
+## into the searchlight (shot, and the kill is hers). Round 2 opens with a brace drill: BOB shoves
+## ALICE, who braces in time (he bounces back), then again while she braces too early and mashes it
+## (the cooldown eats the mash): she goes flying.
 ## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
 ## (user://malort_shot_*.png) so the scenes can be checked by eye.
+##
+## --malort-players=4: a full lobby, for screenshots (crowding, framing). CARL plays like ALICE and
+## DANA like BOB (in Bootlegging round 1); Firewater is one round, cut short by sudden death. Only
+## the flow is checked.
 
-const TIMEOUT_MS: int = 6 * 60 * 1000
-const PLAYERS: Dictionary = {-1: "ALICE", 0: "BOB"}
+const TIMEOUT_MS: int = 10 * 60 * 1000
+const FOUR: Dictionary = {-1: "ALICE", 0: "BOB", 1: "CARL", 2: "DANA"}
+const CAREFUL: Array = [-1, 1]  # play to win (ALICE, CARL)
+const RECKLESS: Array = [0, 2]  # spill, smash, follow the Malort (BOB, DANA)
+
+var PLAYERS: Dictionary = {-1: "ALICE", 0: "BOB"}
+var _four := false
 const ROUNDS: int = 2
 const ArenaBot = preload("res://malort/debug/arena_bot.gd")
 
@@ -41,9 +57,18 @@ var _events: Array = []  # malort_event emissions
 var _sudden: Dictionary = {}  # Firewater round 2: "shown", "fire"
 var _push: Dictionary = {}  # Firewater round 3: what happened, step by step
 var _shots_fired: Array = []  # bar games: {game, round, who} for every bartender shot
+var _downed: Array = []  # Shot Roulette: {round, who} for everyone who downed the Malort
+var _roulette: Dictionary = {}  # Shot Roulette: what the harness saw this round
+var _bootleg: Dictionary = {}  # Bootlegging: what the harness saw this round
+var _bootleg_shot: Array = []  # Bootlegging: {round, who} for everyone the fed shot
+var _bootleg_out: Array = []  # Bootlegging: {round, who, points} for everyone who reached the truck
+var _drill: Dictionary = {}  # Bootlegging round 2: the brace drill (see the header)
 
 
 func _ready() -> void:
+	if "--malort-players=4" in OS.get_cmdline_user_args():
+		_four = true
+		PLAYERS = FOUR
 	get_parent().drinking.state_shown.connect(_on_drinking_state)
 	get_parent().drinking.give_turn_started.connect(func(_id) -> void: _give_all())
 	get_tree().node_added.connect(_on_node_added)
@@ -69,10 +94,16 @@ func _start_session() -> void:
 	var playlist: Array[MinigameListResource] = []
 	for key in ["SteadyPour", "SlideTheGlass"]:
 		playlist.append(MinigameListResource.create(Globals.MinigameIdentifier[key], ROUNDS))
-	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 3))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 1 if _four else 3))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["ShotRoulette"], ROUNDS))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Bootlegging"], ROUNDS))
+	for arg in OS.get_cmdline_user_args():  # dev: --malort-only=ShotRoulette,... (other games' checks fail)
+		if arg.begins_with("--malort-only="):
+			var keep: PackedStringArray = arg.trim_prefix("--malort-only=").split(",")
+			playlist = playlist.filter(func(m): return Globals.MinigameIdentifier.find_key(m.game_identifier) in keep)
 	Globals.session_playlist = playlist
 	PlayerManager.player_presences.clear()
-	var suits := ["red", "blue"]
+	var suits := ["red", "blue", "green", "yellow"]
 	for id in PLAYERS:
 		var p := PlayerPresence.new()
 		p.local = true
@@ -103,12 +134,68 @@ func _on_minigame_ready(mg: Node) -> void:
 		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
 		_screenshot("%s_r%d_result" % [mg.name, mg.round_number], 1.5)
 		_note("%s round %d points %s" % [mg.name, mg.round_number, points]))
+	if mg.has_signal("malort_downed"):
+		mg.malort_downed.connect(func(id: int) -> void:
+			_downed.append({"round": mg.round_number, "who": PLAYERS.get(id, "BARKEEP")})
+			_note("ShotRoulette round %d: %s downed the Malort" % [mg.round_number, PLAYERS.get(id, "BARKEEP")])
+			if id != mg.NO_ID:
+				_screenshot("ShotRoulette_r%d_dead" % mg.round_number, 1.6))
+		mg.player_scores_finalized.connect(func(_points: Dictionary) -> void:  # the reveal
+			for shot in [["reveal", 0.5], ["slide", 1.3], ["sip", 2.2], ["gag", 3.0]]:
+				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1]))
 	if mg.has_signal("bartender_shot"):
 		mg.bartender_shot.connect(func(id: int) -> void:
 			_shots_fired.append({"game": String(mg.name), "round": mg.round_number, "who": PLAYERS.get(id, id)})
 			_note("%s round %d: %s was shot" % [mg.name, mg.round_number, PLAYERS.get(id, id)])
 			_screenshot("%s_r%d_shot" % [mg.name, mg.round_number], 0.03)
 			_screenshot("%s_r%d_dead" % [mg.name, mg.round_number], 2.2))
+	if mg.has_signal("shot_by_fed"):
+		mg.shot_by_fed.connect(func(id: int) -> void:
+			_bootleg_shot.append({"round": mg.round_number, "who": PLAYERS.get(id, id)})
+			_note("Bootlegging round %d: the fed shot %s" % [mg.round_number, PLAYERS.get(id, id)])
+			if _bootleg_shot.filter(func(s): return s.round == mg.round_number).size() == 1:
+				_screenshot("Bootlegging_r%d_shot" % mg.round_number, 0.05)
+				_screenshot("Bootlegging_r%d_dead" % mg.round_number, 1.5))
+		mg.escaped.connect(func(id: int, points: int) -> void:
+			_bootleg_out.append({"round": mg.round_number, "who": PLAYERS.get(id, id), "points": points})
+			_note("Bootlegging round %d: %s reached the truck for %d" % [mg.round_number, PLAYERS.get(id, id), points])
+			if _bootleg_out.filter(func(s): return s.round == mg.round_number).size() == 1:
+				_screenshot("Bootlegging_r%d_truck" % mg.round_number, 0.8))
+		mg.shove_started.connect(func(id: int) -> void:
+			if id == 0 and _drill.has("step"):
+				_drill["windup_ms"] = Time.get_ticks_msec()
+				if not _drill.has("looked"):  # side on: BOB drawing back, ALICE braced
+					_drill["looked"] = true
+					var mid := func(): return (mg.players[0].global_position + mg.players[-1].global_position) / 2.0 + Vector3(0, 1.2, 0)
+					_look(mg, mid, Vector3(4.8, 0.6, 0.3), "Bootlegging_brace", 0.25))
+		mg.braced.connect(func(id: int) -> void:
+			if id == -1 and _drill.has("step"):
+				_drill["braces"] = int(_drill.get("braces", 0)) + 1)
+		mg.shove_landed.connect(func(pusher: int, hits: Array, braced_by: int) -> void:
+			if pusher != 0 or not _drill.has("step") or _drill.has("done"):
+				return
+			var landed: Array = _drill.get("landed", [])
+			landed.append({"hits": hits.map(func(h): return PLAYERS.get(h, h)), "braced_by": PLAYERS.get(braced_by, ""),
+				"bob_z": mg.players[0].position.z, "alice_z": mg.players[-1].position.z})
+			_drill["landed"] = landed
+			_drill["landed_ms"] = Time.get_ticks_msec()
+			_note("Bootlegging drill: BOB's shove %d landed: hits %s, braced by %s" % [landed.size(), landed[-1].hits, landed[-1].braced_by])
+			if landed.size() == 1:
+				_screenshot("Bootlegging_r2_braced", 0.15))
+		mg.phase_changed.connect(func(p: int) -> void:
+			if _bootleg.get("round", 0) != mg.round_number:
+				_bootleg = {"round": mg.round_number}
+			_bootleg["phase"] = p
+			_bootleg["phase_ms"] = Time.get_ticks_msec()
+			if p == mg.FREEZE and not _bootleg.has("freeze_shot"):
+				_bootleg["freeze_shot"] = true
+				_screenshot("Bootlegging_r%d_freeze" % mg.round_number, 0.5)
+				if mg.round_number == 1:  # the fed with his light on, and ALICE holding still with her whiskey
+					_look(mg, func(): return mg._fed.global_position + Vector3(0, 1.0, 0), Vector3(1.5, 0.6, 3.5), "Bootlegging_fed", 0.8)
+					_look(mg, func(): return mg.players[-1].global_position + Vector3(0, 0.9, 0), Vector3(1.6, 0.8, 2.2), "Bootlegging_alice", 1.2)
+			elif p == mg.SNEAK and _bootleg.has("freeze_shot") and not _bootleg.has("sneak_shot"):
+				_bootleg["sneak_shot"] = true
+				_screenshot("Bootlegging_r%d_sneak" % mg.round_number, 1.2))
 
 
 func _on_minigame_state(state_name: StringName, mg: Node) -> void:
@@ -116,6 +203,10 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_play_started_ms = Time.get_ticks_msec()
 		_note("%s round %d: play (params %s)" % [mg.name, mg.round_number, mg.params])
 		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
+		if mg.name == "ShotRoulette":
+			_roulette = {}
+			for shot in [["pour", 1.6], ["covered", 3.2], ["shuffle", mg.SHUFFLE_AT + 0.9]]:
+				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1])
 		if mg.name == "SlideTheGlass":  # ALICE winding up; in round 2 BOB straining at full power
 			_screenshot("%s_r%d_windup" % [mg.name, mg.round_number], 1.4)
 			if mg.round_number >= 2:
@@ -133,7 +224,7 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 func _process(_delta: float) -> void:
 	if _done:
 		return
-	if Time.get_ticks_msec() - _start_ms > TIMEOUT_MS:
+	if Time.get_ticks_msec() - _start_ms > TIMEOUT_MS * (1.5 if _four else 1.0):
 		_finish("timeout")
 		return
 	_auto_ready()
@@ -183,18 +274,28 @@ func _briefing_pages(briefing, name: String) -> void:
 ## (round 1), then hold forever (round 2).
 func _drive(mg: Node) -> void:
 	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
+	var careful := CAREFUL.filter(func(id): return PLAYERS.has(id))
+	var reckless := RECKLESS.filter(func(id): return PLAYERS.has(id))
 	if mg.name == "SteadyPour":
-		mg.debug_inputs[0] = t > 0.3
-		if t > 0.5 and not mg.is_done(-1):
-			var stop_at: float = mg.params.target - mg.params.drip
-			mg.debug_inputs[-1] = mg._level.get(-1, 0.0) < stop_at - 0.004
+		for id in reckless:
+			mg.debug_inputs[id] = t > 0.3
+		for id in careful:
+			if t > 0.5 and not mg.is_done(id):
+				var stop_at: float = mg.params.target - mg.params.drip
+				mg.debug_inputs[id] = mg._level.get(id, 0.0) < stop_at - 0.004
 	elif mg.name == "SlideTheGlass":
 		# BOB: never slides in round 1; holds forever in round 2 (the auto-release: HELD TOO LONG).
-		mg.debug_inputs[0] = mg.round_number >= 2 and t > 0.3
-		if t > 0.5 and not mg.is_done(-1):
-			# ALICE: let go just short of the edge (power only climbs, so release on the way up).
-			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
-			mg.debug_inputs[-1] = mg._power.get(-1, 0.0) < want - 0.04
+		for id in reckless:
+			mg.debug_inputs[id] = mg.round_number >= 2 and t > 0.3
+		for id in careful:
+			if t > 0.5 and not mg.is_done(id):
+				# ALICE: let go just short of the edge (power only climbs, so release on the way up).
+				var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
+				mg.debug_inputs[id] = mg._power.get(id, 0.0) < want - 0.04
+	elif mg.name == "Bootlegging":
+		_drive_bootleg(mg)
+	elif mg.name == "ShotRoulette":
+		_drive_roulette(mg)
 	elif mg.name == "Firewater" and mg.round_number == 3:
 		_drive_push(mg, t)
 	elif mg.name == "Firewater" and mg.round_number == 2:
@@ -216,11 +317,18 @@ func _drive(mg: Node) -> void:
 			for id in PLAYERS:
 				_arena_start[id] = mg.players[id].position
 			_screenshot("Firewater_running", 1.2)
-		if t < 2.5:  # both run: ALICE right, BOB away from the camera
+		if t < 2.5:  # both run: ALICE right, BOB away from the camera (CARL left, DANA towards it)
 			mg.debug_inputs[-1] = {"move": Vector2(1, 0)}
 			mg.debug_inputs[0] = {"move": Vector2(0, -1)}
+			if _four:
+				mg.debug_inputs[1] = {"move": Vector2(-1, 0)}
+				mg.debug_inputs[2] = {"move": Vector2(0, 1)}
 			return
-		mg.debug_inputs[0] = {"move": Vector2.ZERO}
+		for id in PLAYERS:
+			if id != -1:
+				mg.debug_inputs[id] = {"move": Vector2.ZERO}
+		if _four and t > 25.0 and not mg._time_up:  # a full lobby: sudden death ends it
+			mg._deadline_ms = 0
 		if _arena_moved.is_empty():
 			for id in PLAYERS:
 				_arena_moved[id] = snappedf(mg.players[id].position.distance_to(_arena_start[id]), 0.01)
@@ -241,6 +349,120 @@ func _drive(mg: Node) -> void:
 		if t > 60.0 and not mg.round_over:
 			_note("Firewater: BOB never burned, ending the round")
 			mg.kill(0, mg.NOBODY, "timeout")
+
+
+## Shot Roulette: once the pick opens, ALICE goes to a cup next to the Malort and locks in first.
+## BOB follows the Malort in round 1 (and downs it), and dodges it in round 2 (the barkeep downs it).
+func _drive_roulette(mg: Node) -> void:
+	if not mg.picking():
+		return
+	var n: int = mg.params.cups
+	var malort: int = mg.malort_slot()
+	if not _roulette.has("pick_ms"):
+		_roulette["pick_ms"] = Time.get_ticks_msec()
+		_roulette["malort"] = malort
+		var first: bool = mg.round_number == 1
+		mg.debug_cursor[-1] = (malort + 1) % n
+		mg.debug_cursor[0] = malort if first else (malort + 2) % n
+		if _four:  # CARL follows the Malort with BOB; DANA dodges it
+			mg.debug_cursor[1] = malort if first else (malort + 1) % n
+			mg.debug_cursor[2] = (malort + n - 1) % n
+		_screenshot("ShotRoulette_r%d_pick" % mg.round_number, 0.9)
+	var t := (Time.get_ticks_msec() - int(_roulette.pick_ms)) / 1000.0
+	var lock_at := {-1: 1.2, 1: 1.6, 0: 2.0, 2: 2.4}  # ALICE first
+	for id in PLAYERS:
+		mg.debug_inputs[id] = t > lock_at[id] and mg._cursor.get(id) == mg.debug_cursor[id]
+
+
+## Bootlegging. Careful players (ALICE, CARL) only move while the fed's back is turned, grabbing
+## bottles in the lane on the way to the truck. Round 1: the reckless (BOB, DANA) never stop, so they
+## get shot. Round 2: everyone is careful, but each time the fed starts turning ALICE steps up right
+## behind BOB, and once the light is on she shoves him into it: his death is hers.
+func _drive_bootleg(mg: Node) -> void:
+	var sneaking: bool = mg.phase == mg.SNEAK
+	var careful := CAREFUL.filter(func(id): return PLAYERS.has(id))
+	if mg.round_number >= 2:
+		careful = PLAYERS.keys()
+	for id in PLAYERS:
+		var p: Node3D = mg.players.get(id)
+		if p == null or not p.alive or mg.escaped_ids.has(id):
+			continue
+		var go: bool = sneaking or not id in careful
+		mg.debug_inputs[id] = {"move": _bootleg_heading(mg, p) if go else Vector2.ZERO}
+	if mg.round_number == 2 and not _drill.has("done") and mg.is_alive(0) and mg.is_alive(-1):
+		_brace_drill(mg)
+		return
+	if mg.round_number < 2 or _bootleg.has("pushed") or not mg.is_alive(0) or not mg.is_alive(-1):
+		return
+	var alice: Node3D = mg.players[-1]
+	var bob: Node3D = mg.players[0]
+	if mg.escaped_ids.has(0) or mg.escaped_ids.has(-1):
+		return
+	if mg.phase == mg.WARN and _bootleg.get("placed_ms", 0) < int(_bootleg.phase_ms):
+		_bootleg["placed_ms"] = Time.get_ticks_msec()
+		_place(alice, bob.position + Vector3(0, 0, 0.8), PI)  # right behind him, facing up the alley
+	elif mg.phase == mg.FREEZE and _bootleg.get("placed_ms", 0) > 0 \
+			and Time.get_ticks_msec() - int(_bootleg.phase_ms) > 700:
+		_bootleg["pushed"] = true
+		mg.debug_inputs[-1] = {"move": Vector2.ZERO, "action": true}
+		_note("Bootlegging: ALICE shoved BOB under the light")
+		_screenshot("Bootlegging_r2_shove", 0.1)
+
+
+## Bootlegging round 2, while the fed's back is first turned: BOB, right behind ALICE, shoves her
+## twice. The first time she braces 150 ms into his wind-up (it bounces). The second time she braces
+## as he starts (too early: it's over before he lands) and again 150 ms in (too soon after the last
+## one, so it doesn't count).
+func _brace_drill(mg: Node) -> void:
+	var alice: Node3D = mg.players[-1]
+	var bob: Node3D = mg.players[0]
+	var now := Time.get_ticks_msec()
+	mg.debug_inputs[-1] = {"move": Vector2.ZERO}
+	mg.debug_inputs[0] = {"move": Vector2.ZERO}
+	var landed: Array = _drill.get("landed", [])
+	var step: int = _drill.get("step", 0)
+	if step == 0 and mg.phase == mg.SNEAK and now - _play_started_ms > 200:
+		_drill["step"] = 1
+		_place(bob, alice.position + Vector3(0, 0, 0.8), PI)
+		mg.debug_inputs[0]["action"] = true
+	elif step == 1 and _drill.has("windup_ms") and now - int(_drill.windup_ms) >= 150:
+		_drill["step"] = 2
+		mg.debug_inputs[-1]["brace"] = true  # in time
+	elif step == 2 and landed.size() == 1 and now - int(_drill.landed_ms) >= 600:
+		_drill["bob_back_z"] = bob.position.z  # where the bounce sent him
+		_drill["step"] = 3
+	elif step == 3 and now - int(_drill.landed_ms) >= 1250:
+		_drill["step"] = 4
+		_drill.erase("windup_ms")
+		_place(bob, alice.position + Vector3(0, 0, 0.8), PI)
+		mg.debug_inputs[0]["action"] = true
+		mg.debug_inputs[-1]["brace"] = true  # too early
+	elif step == 4 and _drill.has("windup_ms") and now - int(_drill.windup_ms) >= 150:
+		_drill["step"] = 5
+		mg.debug_inputs[-1]["brace"] = true  # mashed: still cooling down
+	elif step == 5 and landed.size() == 2 and now - int(_drill.landed_ms) >= 400:
+		_drill["done"] = true
+		_drill["phase_at_end"] = mg.phase
+
+
+## Where a Bootlegging bot heads: the nearest bottle ahead in the middle lane, else the truck.
+func _bootleg_heading(mg: Node, p: Node3D) -> Vector2:
+	var goal := Vector3(clampf(p.position.x, -1.5, 1.5), 0, mg.FINISH_Z - 2.0)
+	var best := 1e9
+	for i in mg.bottles:
+		var b: Vector3 = mg.bottles[i].position
+		if absf(b.x) > 2.2 or b.z > p.position.z + 0.3 or absf(b.x - p.position.x) > 2.5:
+			continue
+		var d := _flat_distance(b, p.position)
+		if d < best:
+			best = d
+			goal = b
+	var to := Vector2(goal.x - p.position.x, goal.z - p.position.z)
+	return to.normalized() if to.length() > 0.05 else Vector2.ZERO
+
+
+func _event_count(game: String, who: String, reason: String, give: bool) -> int:
+	return _events.filter(func(e): return e.game == game and e.who == who and e.reason == reason and e.give == give).size()
 
 
 ## Firewater round 3 (see the header). Items stop respawning so nothing else lands on anyone.
@@ -363,6 +585,30 @@ func _closeup(mg: Node, id: int, name: String, delay: float) -> void:
 	cam.queue_free()
 
 
+## A one-frame close-up: a camera `offset` from where `at` (a Callable) says, looking at it.
+func _look(mg: Node, at: Callable, offset: Vector3, name: String, delay: float) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await get_tree().create_timer(delay).timeout
+	if not is_instance_valid(mg):
+		return
+	var old := get_viewport().get_camera_3d()
+	var cam := Camera3D.new()
+	cam.fov = 40
+	mg.add_child(cam)
+	var target: Vector3 = at.call()
+	cam.look_at_from_position(target + offset, target)
+	cam.make_current()
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var path := "user://malort_shot_%s.png" % name
+	get_viewport().get_texture().get_image().save_png(path)
+	_shots.append(ProjectSettings.globalize_path(path))
+	if is_instance_valid(old):
+		old.make_current()
+	cam.queue_free()
+
+
 func _finish(outcome: String) -> void:
 	if _done:
 		return
@@ -372,13 +618,17 @@ func _finish(outcome: String) -> void:
 	var pour_points := _points.filter(func(p): return p.game == "SteadyPour")
 	var slide_points := _points.filter(func(p): return p.game == "SlideTheGlass")
 	var fire_points := _points.filter(func(p): return p.game == "Firewater")
+	var roulette_points := _points.filter(func(p): return p.game == "ShotRoulette")
+	var bootleg_points := _points.filter(func(p): return p.game == "Bootlegging")
+	var landed: Array = _drill.get("landed", [])
+	var alice_r2_truck: int = _bootleg_out.filter(func(s): return s.round == 2 and s.who == "ALICE").reduce(func(a, s): return a + s.points, 0)  # + 1 for the shove
 	var checks := {
 		"both_games_all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS,
 		"alice_wins_every_round": (pour_points + slide_points).all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
 		"bob_spills": "SPILLED!" in texts,
 		"bob_never_slid": "NEVER SLID" in texts,
 		"bob_held_too_long": "HELD TOO LONG" in texts,
-		"alice_close": _results.filter(func(r): return r.id == -1).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
+		"alice_close": _results.filter(func(r): return r.id == -1 and r.game in ["SteadyPour", "SlideTheGlass"]).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
 		"drink_callouts_for_events": "spilled" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
 		"firewater_players_ran": _arena_moved.size() == 2 and _arena_moved.values().all(func(d): return d > 2.0),
 		"firewater_alice_picked_up": _arena_picked,
@@ -398,7 +648,46 @@ func _finish(outcome: String) -> void:
 		"firewater_push_knocks_item_loose": _push.get("held_before", false) and _push.get("dropped", false),
 		"firewater_push_kill_is_pushers": fire_points.size() == 3 and fire_points[2].points.get(-1, 0) == 2 \
 			and fire_points[2].points.get(0, 0) == 0,
+		# Shot Roulette: BOB picks the Malort in round 1 and dies of it; nobody does in round 2.
+		"roulette_all_rounds": roulette_points.size() == ROUNDS,
+		"roulette_points": roulette_points.size() == ROUNDS and roulette_points[0].points.get(-1, 0) == 1 \
+			and roulette_points[0].points.get(0, 1) == 0 and roulette_points[1].points.get(-1, 0) == 1 \
+			and roulette_points[1].points.get(0, 0) == 1,
+		"roulette_bob_downed_it_r1": _downed.any(func(d): return d.round == 1 and d.who == "BOB"),
+		"roulette_barkeep_downed_it_r2": _downed.any(func(d): return d.round == 2 and d.who == "BARKEEP"),
+		"roulette_alice_never_downed_it": not _downed.any(func(d): return d.who == "ALICE"),
+		"roulette_drink_events": _event_count("ShotRoulette", "BOB", "picked the malort", false) == 1 \
+			and _event_count("ShotRoulette", "ALICE", "first to lock in and dodged it", true) == ROUNDS,
+		# Bootlegging: BOB is shot for moving in round 1 and shoved into the light by ALICE in round 2;
+		# ALICE gets to the truck first both times with whiskey.
+		"bootleg_all_rounds": bootleg_points.size() == ROUNDS,
+		"bootleg_bob_shot_each_round": _bootleg_shot.filter(func(s): return s.who == "BOB").size() == ROUNDS,
+		"bootleg_alice_never_shot": not _bootleg_shot.any(func(s): return s.who == "ALICE"),
+		"bootleg_alice_banked_whiskey": _bootleg_out.filter(func(s): return s.who == "ALICE" and s.points >= 2).size() == ROUNDS,
+		"bootleg_points": bootleg_points.size() == ROUNDS and bootleg_points[0].points.get(0, 1) == 0 \
+			and bootleg_points[1].points.get(-1, 0) == alice_r2_truck + 1 and bootleg_points[1].points.get(0, 1) == 0,
+		"bootleg_drink_events": _event_count("Bootlegging", "BOB", "shot by the fed", false) == ROUNDS \
+			and _event_count("Bootlegging", "ALICE", "first to the truck", true) == ROUNDS \
+			and _event_count("Bootlegging", "ALICE", "shoved someone into the light", true) == 1,
+		# The brace drill: the first shove bounces off ALICE and sends BOB back down the alley; the
+		# second (braced too early, then mashed) knocks her.
+		"bootleg_brace_bounced": landed.size() >= 1 and landed[0].braced_by == "ALICE" and landed[0].hits.is_empty() \
+			and float(_drill.get("bob_back_z", 0.0)) - float(landed[0].bob_z) > 0.5,
+		"bootleg_brace_early_or_mashed_fails": landed.size() == 2 and landed[1].braced_by == "" \
+			and landed[1].hits == ["ALICE"] and int(_drill.get("braces", 0)) == 2,
 	}
+	if _four:  # a full lobby: only the flow
+		checks = {
+			"all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS and fire_points.size() == 1 \
+				and roulette_points.size() == ROUNDS and bootleg_points.size() == ROUNDS,
+			"every_station_has_a_result": _results.size() == 3 * ROUNDS * PLAYERS.size(),
+			"points_for_everyone": _points.all(func(p): return p.points.size() == PLAYERS.size()),
+			"roulette_two_downed_it_r1": _downed.filter(func(d): return d.round == 1).map(func(d): return d.who) in [["BOB", "CARL"], ["CARL", "BOB"]],
+			"roulette_barkeep_downed_it_r2": _downed.any(func(d): return d.round == 2 and d.who == "BARKEEP"),
+			"bootleg_reckless_shot_r1": _bootleg_shot.filter(func(s): return s.round == 1).map(func(s): return s.who) in [["BOB", "DANA"], ["DANA", "BOB"]],
+			"bootleg_careful_escaped_r1": _bootleg_out.filter(func(s): return s.round == 1).size() == 2,
+			"bootleg_bob_shoved_r2": _bootleg_shot.any(func(s): return s.round == 2 and s.who == "BOB"),
+		}
 	var passed := outcome == "completed" and not checks.values().has(false)
 	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,
 		"points": _points, "callouts": _callouts, "screenshots": _shots, "log": _log}

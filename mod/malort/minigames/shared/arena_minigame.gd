@@ -1,10 +1,11 @@
 extends "res://malort/minigames/shared/malort_minigame.gd"
-## Shared base for Malort's arena minigames (Firewater): players run around one arena, the host
+## Shared base for Malort's arena minigames (Firewater, Bootlegging): players run around one arena, the host
 ## decides who dies, last one standing. The round flow and helpers come from malort_minigame.gd.
 ##
 ## Players are arena_player.gd bodies built on every peer (see that file for how movement syncs).
 ## Scoring, like the game's FIREARM FACTORY: +1 per kill, +1 for the last player standing.
-## The host ends the round when one player (or none) is left, or the subclass calls finish().
+## The host ends the round when one player (or none) is left (unless last_one_standing_wins() is
+## false: Bootlegging), or the subclass calls finish_round().
 
 const ArenaPlayer = preload("res://malort/minigames/shared/arena_player.gd")
 
@@ -19,12 +20,12 @@ var players: Dictionary = {}  # id -> ArenaPlayer (every peer)
 var world: Node3D  # static geometry
 var camera: Camera3D
 
-## Test harness: id -> {"move": Vector2, "action": bool} overrides that player's input.
+## Test harness: id -> {"move": Vector2, "action": bool, ...} overrides that player's input.
 var debug_inputs: Dictionary = {}
 
 var _alive: Array = []  # host: ids still alive, in death order once they're not
 var _scores: Dictionary = {}  # host: id -> points this round
-var _last_action: Dictionary = {}  # id -> action held last frame (edge detection)
+var _last_buttons: Dictionary = {}  # "id:key" -> that button held last frame (edge detection)
 
 
 func build_world() -> void:
@@ -121,6 +122,11 @@ func on_death_shown(_id: int, _cause: String) -> void:
 	pass
 
 
+## The round ends when one player is left, who scores +1. False: the subclass ends it itself.
+func last_one_standing_wins() -> bool:
+	return true
+
+
 # --- Host API ----------------------------------------------------------------------------------
 
 func is_alive(id: int) -> bool:
@@ -157,16 +163,24 @@ func read_move(id: int) -> Vector2:
 		DynamicInput.get_axis(presence.device_id, "up", "down"))
 
 
-## The action button went down this frame, for a player this peer controls.
+## The action button (action_1) went down this frame, for a player this peer controls.
 func action_pressed(id: int) -> bool:
+	return button_pressed(id, "action", "action_1")
+
+
+## A button went down this frame, for a player this peer controls. key: its debug_inputs entry;
+## input: the game's action (action_1: south face / left mouse / J, action_2: east face / right
+## mouse / K).
+func button_pressed(id: int, key: String, input: String) -> bool:
 	var held := false
 	if debug_inputs.has(id):
-		held = debug_inputs[id].get("action", false)
+		held = debug_inputs[id].get(key, false)
 	else:
 		var presence = PlayerManager.player_presences.get(id)
-		held = not input_blocked(presence) and DynamicInput.is_action_pressed(presence.device_id, "action_1")
-	var was: bool = _last_action.get(id, false)
-	_last_action[id] = held
+		held = not input_blocked(presence) and DynamicInput.is_action_pressed(presence.device_id, input)
+	var slot := "%d:%s" % [id, key]
+	var was: bool = _last_buttons.get(slot, false)
+	_last_buttons[slot] = held
 	return held and not was
 
 
@@ -206,6 +220,8 @@ func add_camera(from: Vector3, at: Vector3, fov: float = 50.0) -> void:
 
 func _check_last_standing() -> void:
 	if not multiplayer.is_server() or round_over or not playing:
+		return
+	if not last_one_standing_wins():
 		return
 	if _alive.size() > 1 or (_alive.size() == 1 and player_ids.size() < 2):
 		return  # a lone player (others left) plays on until time is up
