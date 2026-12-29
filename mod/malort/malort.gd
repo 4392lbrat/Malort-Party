@@ -52,6 +52,10 @@ func _ready() -> void:
 		var test: Node = load("res://malort/debug/minigame_test.gd").new()
 		test.name = "MinigameTest"
 		add_child(test)
+	elif "--malort-hooks-test" in args:
+		var hooks: Node = load("res://malort/debug/hooks_test.gd").new()
+		hooks.name = "HooksTest"
+		add_child(hooks)
 	elif "--malort-e2e" in args:
 		var e2e: Node = load("res://malort/debug/e2e.gd").new()
 		e2e.name = "E2E"

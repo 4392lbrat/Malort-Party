@@ -9,7 +9,7 @@ Reference example: **Wrong Way** (`minigames/escalator_pit/`, the smallest real 
 | `enum MinigameIdentifier` | The id. Ints appear in saves and RPCs, so **append after `EMPTY`, never insert** |
 | `MinigamePaths` | id → `.tscn`. Required |
 | `MinigameIconPaths`, `MinigameReadableNames`, `MinigameTaglines` | icon, `LOC_MG_TITLE_xx`, `LOC_MG_TAGLINE_xx` |
-| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu. The picker grid shows only 15 icons (`intermission_game_picker.gd`, `for i in 15`) from a shuffled list of all whitelisted games; our `patches/game_picker.gd` swaps the next, last and playlist games into those 15 |
+| `CustomMinigamesWhitelist` | allowed in custom/arcade playlists and the F1 debug menu. The picker grid shows only 15 icons (`intermission_game_picker.gd`, `for i in 15`) from a shuffled list of all whitelisted games; our `patches/game_picker.gd` swaps the next, last and playlist games into those 15. Checked with 18: the lobby playlist scrolls, the F1 grid fits, arcade draws 10 at random |
 | `default_playlist`, `MinigameRoundsByPlayerCount` | story order/rounds and per-player-count round overrides |
 
 These are `const`, so adding a minigame means editing `overrides/autoloads/globals.gd`. Names and taglines can be plain text, since `tr()` returns unknown keys unchanged.
