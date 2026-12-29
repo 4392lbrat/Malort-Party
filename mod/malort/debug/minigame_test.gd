@@ -7,6 +7,8 @@ extends Node
 ## ALICE (debug/arena_bot.gd) fetches vodka and matches and throws them at him until he burns to
 ## death: 2-0 (kill + last one standing), with the burned / kill / last-one-standing drink events.
 ## Round 2 skips straight to sudden death, which must light puddles and end the round.
+## Round 3: a matchbox drops on BOB (stunned), he's handed it and soaked, and ALICE pushes him into a
+## fire nobody lit: he drops it, slides back and burns, and the kill is ALICE's.
 ## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
 ## (user://malort_shot_*.png) so the scenes can be checked by eye.
 
@@ -37,6 +39,8 @@ var _alice_bot = ArenaBot.new(-1, 0)
 var _arena_states: Array = []  # "BOB wet", "BOB burning"...
 var _events: Array = []  # malort_event emissions
 var _sudden: Dictionary = {}  # Firewater round 2: "shown", "fire"
+var _push: Dictionary = {}  # Firewater round 3: what happened, step by step
+var _shots_fired: Array = []  # bar games: {game, round, who} for every bartender shot
 
 
 func _ready() -> void:
@@ -65,7 +69,7 @@ func _start_session() -> void:
 	var playlist: Array[MinigameListResource] = []
 	for key in ["SteadyPour", "SlideTheGlass"]:
 		playlist.append(MinigameListResource.create(Globals.MinigameIdentifier[key], ROUNDS))
-	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 2))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 3))
 	Globals.session_playlist = playlist
 	PlayerManager.player_presences.clear()
 	var suits := ["red", "blue"]
@@ -99,6 +103,12 @@ func _on_minigame_ready(mg: Node) -> void:
 		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
 		_screenshot("%s_r%d_result" % [mg.name, mg.round_number], 1.5)
 		_note("%s round %d points %s" % [mg.name, mg.round_number, points]))
+	if mg.has_signal("bartender_shot"):
+		mg.bartender_shot.connect(func(id: int) -> void:
+			_shots_fired.append({"game": String(mg.name), "round": mg.round_number, "who": PLAYERS.get(id, id)})
+			_note("%s round %d: %s was shot" % [mg.name, mg.round_number, PLAYERS.get(id, id)])
+			_screenshot("%s_r%d_shot" % [mg.name, mg.round_number], 0.03)
+			_screenshot("%s_r%d_dead" % [mg.name, mg.round_number], 2.2))
 
 
 func _on_minigame_state(state_name: StringName, mg: Node) -> void:
@@ -185,6 +195,8 @@ func _drive(mg: Node) -> void:
 			# ALICE: let go just short of the edge (power only climbs, so release on the way up).
 			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
 			mg.debug_inputs[-1] = mg._power.get(-1, 0.0) < want - 0.04
+	elif mg.name == "Firewater" and mg.round_number == 3:
+		_drive_push(mg, t)
 	elif mg.name == "Firewater" and mg.round_number == 2:
 		# Round 2: nobody moves and time is up at once, so sudden death has to finish the round.
 		for id in PLAYERS:
@@ -229,6 +241,64 @@ func _drive(mg: Node) -> void:
 		if t > 60.0 and not mg.round_over:
 			_note("Firewater: BOB never burned, ending the round")
 			mg.kill(0, mg.NOBODY, "timeout")
+
+
+## Firewater round 3 (see the header). Items stop respawning so nothing else lands on anyone.
+func _drive_push(mg: Node, t: float) -> void:
+	for id in PLAYERS:
+		mg.debug_inputs[id] = {"move": Vector2.ZERO}
+	var alice: Node3D = mg.players[-1]
+	var bob: Node3D = mg.players[0]
+	if t > 0.5 and not _push.has("setup"):
+		_push["setup"] = true
+		mg._respawn_left = 9999.0
+		for item_id in mg.items.keys():
+			mg._land_rpc.rpc(item_id, Vector3.ZERO, mg.NOBODY)
+		# In the open lane in front of the bar: ALICE, then BOB, then (later) the fire, along +x.
+		_place(bob, Vector3(-1.0, 0, -0.5), PI / 2.0)
+		_place(alice, Vector3(-1.9, 0, -0.5), PI / 2.0)
+		mg.player_stunned.connect(func(id: int) -> void:
+			if id == 0:
+				_push["stunned"] = true
+				_note("Firewater: a matchbox fell on BOB"))
+		mg.player_pushed.connect(func(by: int, id: int) -> void:
+			if by == -1 and id == 0:
+				_push["pushed_from"] = bob.position
+				_note("Firewater: ALICE pushed BOB"))
+		mg._spawn_item_rpc.rpc(9001, mg.MATCHES, bob.position + Vector3(0, 0, -0.2))
+		mg._spawn_item_rpc.rpc(9002, mg.VODKA, Vector3(0.6, 0, 1.0))  # on open floor, for the shadow
+		_screenshot("Firewater_falling", 0.7)
+	elif t > 2.8 and not _push.has("armed"):
+		_push["armed"] = true
+		if mg.items.has(9001):
+			mg._pickup_rpc.rpc(9001, 0)
+		_push["held_before"] = mg.held.has(0)
+		mg._make_wet(0)
+		var pid: int = mg._add_puddle(Vector3(1.0, 0, -0.5), mg.PUDDLE_RADIUS)
+		mg._ignite_puddle(pid, mg.NOBODY)
+	elif t > 3.3 and not _push.has("pressed"):
+		_push["pressed"] = true
+		mg.debug_inputs[-1] = {"move": Vector2.ZERO, "action": true}
+		_screenshot("Firewater_push", 0.12)
+	elif t > 3.9 and not _push.has("moved") and _push.has("pushed_from"):
+		_push["moved"] = snappedf(_flat_distance(bob.position, _push.pushed_from), 0.01)
+		_push["dropped"] = not mg.held.has(0)
+		_note("Firewater: BOB slid %s m, dropped his matches: %s" % [_push.moved, _push.dropped])
+	if t > 20.0 and not mg.round_over:
+		_note("Firewater: BOB never burned after the push, ending the round")
+		mg.kill(0, mg.NOBODY, "timeout")
+
+
+## Local play: the host moves everyone, so a player can be put anywhere.
+func _place(p: Node3D, at: Vector3, facing: float) -> void:
+	p.position = at
+	p.net_position = at
+	p.net_facing = facing
+	p.pivot.rotation.y = facing
+
+
+static func _flat_distance(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
 
 
 func _has_event(who: String, reason: String, give: bool) -> bool:
@@ -317,8 +387,17 @@ func _finish(outcome: String) -> void:
 		"firewater_bob_burned": "BOB burning" in _arena_states,
 		"firewater_drink_events": _has_event("BOB", "burned", false) and _has_event("ALICE", "kill", true) \
 			and _has_event("ALICE", "last one standing", true),
-		"firewater_sudden_death": _sudden.has("shown") and _sudden.has("fire") and fire_points.size() == 2,
+		"firewater_sudden_death": _sudden.has("shown") and _sudden.has("fire") and fire_points.size() >= 2,
 		"firewater_kill_ends_round": fire_points.size() >= 1 and fire_points[0].points.get(-1, 0) == 2 and fire_points[0].points.get(0, 0) == 0,
+		# BOB spills every pour (the house gun) and smashes in slide round 2 (the barkeep); ALICE never.
+		"pour_spiller_shot_each_round": _shots_fired.filter(func(s): return s.game == "SteadyPour" and s.who == "BOB").size() == ROUNDS,
+		"slide_smasher_shot": _shots_fired.any(func(s): return s.game == "SlideTheGlass" and s.who == "BOB" and s.round == 2),
+		"careful_player_never_shot": not _shots_fired.any(func(s): return s.who == "ALICE"),
+		"firewater_falling_item_stuns": _push.has("stunned"),
+		"firewater_push_knocks_back": float(_push.get("moved", 0.0)) > 1.0,
+		"firewater_push_knocks_item_loose": _push.get("held_before", false) and _push.get("dropped", false),
+		"firewater_push_kill_is_pushers": fire_points.size() == 3 and fire_points[2].points.get(-1, 0) == 2 \
+			and fire_points[2].points.get(0, 0) == 0,
 	}
 	var passed := outcome == "completed" and not checks.values().has(false)
 	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,

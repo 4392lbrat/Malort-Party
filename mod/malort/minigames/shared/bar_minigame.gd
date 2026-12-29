@@ -16,6 +16,27 @@ const SND_DING := "res://audio/sfx/airplane ding.ogg"
 const SND_BUZZ := "res://minigames/burn_recycle/audio/error.ogg"
 const SND_APPLAUSE := "res://malort/audio/applause.ogg"
 const SND_CROWD := "res://malort/audio/bar_crowd_loop.ogg"
+const SND_SERVO := ["res://audio/unique/intermission/intermission servo1.ogg",
+	"res://audio/unique/intermission/intermission servo2.ogg", "res://audio/unique/intermission/intermission servo3.ogg"]
+const SND_DEATH := ["res://audio/unique/dvd roomba/dvd roomba player death1.ogg",
+	"res://audio/unique/dvd roomba/dvd roomba player death2.ogg"]
+const SND_BODY_FALL := "res://audio/sfx/manufacture_gun_corpse_falling_over.ogg"
+const BLOOD := ["res://textures/decals/blood decals/blood1.png", "res://textures/decals/blood decals/blood5.png",
+	"res://textures/decals/blood decals/blood9.png", "res://textures/decals/blood decals/blood11.png"]
+const POOL := ["res://textures/decals/blood decals/blood_splat_01.png", "res://textures/decals/blood decals/blood_splat_02.png"]
+
+## The game's own guns, from its models (see set_dressing.game_part): kind -> [model, part, the turn
+## that puts the barrel along -Z with the top up, muzzle (holder space, per metre of length), sound].
+const GUNS := {
+	"revolver": ["res://minigames/smoke_break/models/smoke break trolley gun1/smoke break trolley gun1.glb",
+		"revolver", Basis(Vector3(0, 0, -1), Vector3(1, 0, 0), Vector3(0, -1, 0)), Vector3(0, 0.12, -0.5),
+		"res://audio/unique/smoke_break_trolley_gunshot.ogg"],
+	"firearm": ["res://minigames/manufacture_gun/models/manufacture gun firearm final1/manufacture gun firearm final1.glb",
+		"gun parent", Basis(Vector3.UP, PI), Vector3(0, 0.02, -0.5), "res://audio/sfx/manufacture_gun_shoot.ogg"],
+}
+
+## Every peer: a bartender was just shot (for tests).
+signal bartender_shot(id: int)
 
 ## Reactions (react()).
 const PERFECT_REACTION := "perfect"
@@ -34,6 +55,7 @@ var _done: Dictionary = {}  # id -> true once that player's attempt is over (eve
 var _results: Dictionary = {}  # host: id -> evaluated result
 var _last_button: Dictionary = {}
 var _last_stream_ms: Dictionary = {}
+var _shot: Dictionary = {}  # id -> true once their bartender has been shot (every peer)
 
 
 func build_world() -> void:
@@ -148,6 +170,149 @@ func react(id: int, reaction: String, delay: float = 0.0) -> void:
 			sfx(SND_BUZZ, null, -10.0)
 		_:
 			rig.shake_head(0.6, 12.0)
+
+
+## One of GUNS, `length` metres long, barrel along the holder's -Z. Its "Muzzle" child marks the
+## barrel's end. Hidden-safe: if the game's model is gone, the holder is an empty node.
+func game_gun(kind: String, parent: Node, length: float) -> Node3D:
+	var spec: Array = GUNS[kind]
+	var gun: Node3D = dressing.game_part(spec[0], spec[1], parent, length, spec[2])
+	if gun == null:
+		gun = Node3D.new()
+		parent.add_child(gun)
+	gun.set_meta("kind", kind)
+	var muzzle := Node3D.new()
+	muzzle.name = "Muzzle"
+	muzzle.position = (spec[3] as Vector3) * length
+	gun.add_child(muzzle)
+	return gun
+
+
+## Every peer: `gun` (from game_gun) fires: a flash and a light at the muzzle, smoke, a kick, the bang.
+func fire_gun(gun: Node3D) -> void:
+	var muzzle: Node3D = gun.get_node("Muzzle")
+	var flash := MeshInstance3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.22, 0.22)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.albedo_texture = _flash_texture()
+	mat.albedo_color = Color(1.0, 0.8, 0.4)
+	quad.material = mat
+	flash.mesh = quad
+	muzzle.add_child(flash)
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.7, 0.35)
+	light.light_energy = 8.0
+	light.omni_range = 4.0
+	muzzle.add_child(light)
+	var fade := create_tween()
+	fade.tween_property(light, "light_energy", 0.0, 0.12)
+	fade.parallel().tween_property(flash, "scale", Vector3.ONE * 1.6, 0.06)
+	fade.tween_callback(flash.queue_free)
+	fade.tween_callback(light.queue_free)
+	props.smoke_puff(muzzle, 14)
+	var back: Vector3 = gun.basis.z.normalized() * 0.04  # the kick, back along the barrel
+	var rest := gun.position
+	var kick := create_tween()
+	kick.tween_property(gun, "position", rest + back, 0.04)
+	kick.tween_property(gun, "position", rest, 0.2).set_trans(Tween.TRANS_SINE)
+	sfx(GUNS[gun.get_meta("kind", "revolver")][4], muzzle, 2.0)
+
+
+## Every peer: this player's bartender is shot from `from` (world space): they drop for good, blood
+## sprays away from the shot and spatters what's behind them, and a pool spreads where they fall.
+func shoot_dead(id: int, from: Vector3) -> void:
+	var rig: Node = rigs.get(id)
+	if not is_instance_valid(rig) or _shot.has(id):
+		return
+	_shot[id] = true
+	var head: Vector3 = rig.bone_position("head")
+	var dir := (head - from)
+	dir = dir.normalized() if dir.length() > 0.01 else Vector3.BACK
+	rig.die_shot()
+	_blood_spray(head, dir)
+	blood_decal(head + dir * 1.0, dir, Vector3(1.0, 2.4, 1.0))
+	var floor_at: Vector3 = rig.model.global_position + Vector3(dir.x, 0.0, dir.z).normalized() * 0.55
+	get_tree().create_timer(0.7).timeout.connect(func() -> void:
+		var pool := blood_decal(floor_at + Vector3.UP * 0.3, Vector3.DOWN, Vector3(0.3, 1.2, 0.3), POOL.pick_random())
+		create_tween().tween_property(pool, "size", Vector3(1.3, 1.2, 1.3), 2.5).set_ease(Tween.EASE_OUT))
+	sfx(SND_DEATH, rig.model, -3.0)
+	get_tree().create_timer(0.45).timeout.connect(sfx.bind(SND_BODY_FALL, rig.model, -4.0, 1.0))
+	bartender_shot.emit(id)
+
+
+func is_shot(id: int) -> bool:
+	return _shot.has(id)
+
+
+## Every peer: blood at `at`, painted along `dir` onto whatever is within `size` (Godot decals
+## project along their local -Y). A random spatter unless `texture` is given.
+func blood_decal(at: Vector3, dir: Vector3, size: Vector3, texture: String = "") -> Decal:
+	if texture == "":
+		texture = BLOOD.pick_random()
+	var decal := Decal.new()
+	decal.texture_albedo = load(texture)
+	decal.size = size
+	decal.modulate = Color(0.75, 0.05, 0.04)
+	decal.cull_mask = 1
+	decal.upper_fade = 0.05  # the default fades most of it out away from the centre
+	decal.lower_fade = 0.05
+	add_child(decal)
+	var y := -dir.normalized()
+	var x := y.cross(Vector3.UP if absf(y.y) < 0.9 else Vector3.FORWARD).normalized()
+	decal.global_transform = Transform3D(Basis(x, y, x.cross(y)).rotated(y, randf() * TAU), at)
+	return decal
+
+
+func _blood_spray(at: Vector3, dir: Vector3) -> void:
+	var fx := CPUParticles3D.new()
+	var drop := QuadMesh.new()
+	drop.size = Vector2(0.035, 0.035)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.albedo_color = Color(0.55, 0.02, 0.02)
+	drop.material = mat
+	fx.mesh = drop
+	fx.amount = 40
+	fx.lifetime = 0.8
+	fx.one_shot = true
+	fx.explosiveness = 0.95
+	fx.direction = dir
+	fx.spread = 28.0
+	fx.initial_velocity_min = 1.5
+	fx.initial_velocity_max = 4.0
+	fx.gravity = Vector3(0, -9.8, 0)
+	fx.scale_amount_min = 0.6
+	fx.scale_amount_max = 1.6
+	add_child(fx)
+	fx.global_position = at
+	fx.emitting = true
+	get_tree().create_timer(1.5).timeout.connect(fx.queue_free)
+
+
+static var _flash_tex: Texture2D
+
+
+## A soft star for the muzzle flash (made once).
+static func _flash_texture() -> Texture2D:
+	if _flash_tex == null:
+		var g := Gradient.new()
+		g.colors = PackedColorArray([Color(1, 1, 0.9, 1), Color(1, 0.6, 0.2, 0.6), Color(1, 0.4, 0.1, 0)])
+		g.offsets = PackedFloat32Array([0.0, 0.35, 1.0])
+		var tex := GradientTexture2D.new()
+		tex.gradient = g
+		tex.fill = GradientTexture2D.FILL_RADIAL
+		tex.fill_from = Vector2(0.5, 0.5)
+		tex.fill_to = Vector2(0.5, 0.0)
+		tex.width = 64
+		tex.height = 64
+		_flash_tex = tex
+	return _flash_tex
 
 
 ## A per-station text (name, then result) floating at pos.

@@ -5,6 +5,9 @@ extends "res://malort/minigames/shared/bar_minigame.gd"
 ## full power, and if you hold at full power for STRAIN_S they let fly anyway (full power always goes
 ## over). Each round the bar is wet (slides farther), dry, or sticky (shorter), and the wind-up is quicker.
 ##
+## Break a glass and the head barkeep (past the far end of the bar) raises his gun and shoots you;
+## several breakages, one after another. Cosmetic, from the result, on every peer.
+##
 ## The controlling peer streams [power, strain] (strain: 0-1 of STRAIN_S at full power); every peer
 ## poses its copy of the bartender from that, and swings when the host shows the result.
 
@@ -45,6 +48,9 @@ const SND_GRAB := [AUDIO + "glass_clink_1.ogg", AUDIO + "glass_clink_2.ogg"]
 const SND_STOP := [AUDIO + "glass_down_1.ogg", AUDIO + "glass_down_2.ogg", AUDIO + "glass_down_3.ogg"]
 const SND_SMASH := [AUDIO + "glass_smash_1.ogg", AUDIO + "glass_smash_2.ogg", AUDIO + "glass_smash_3.ogg"]
 const SND_SWING := "res://minigames/junk_platform/audio/junk platform throw debris.ogg"
+const SND_RACK := "res://audio/sfx/manufacture_gun_reload.ogg"
+const KEEP_GUN_LENGTH := 0.75
+const KEEP_LOOK := {"customization": ["tophat", "sunglasses", "red"]}  # read like a player's presence
 
 var _charge: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
 var _full_s: Dictionary = {}  # controlling peer: id -> seconds held at full power
@@ -58,11 +64,16 @@ var _grip: Dictionary = {}  # id -> behind the glass, where the hand starts and 
 var _hand: Dictionary = {}  # id -> where the bartender's right hand is (the IK target)
 var _carry: Dictionary = {}  # id -> true while the glass is in hand (off the bar)
 var _lane_z: Dictionary = {}
+var _keep: Node3D  # the head barkeep
+var _keep_rig: Node
+var _keep_gun: Node3D
+var _keep_queue: Array = []  # ids waiting to be shot
+var _keep_busy: bool = false
 
 
 func _ready() -> void:
 	play_seconds = 12.0
-	results_seconds = 4.5
+	results_seconds = 5.5  # time for the barkeep to get round everyone who broke a glass
 	super._ready()
 
 
@@ -110,6 +121,89 @@ func build_scene() -> void:
 	add_child(camera)
 	camera.look_at_from_position(Vector3(-0.35, 3.4 + depth * 0.45, 2.2 + depth * 0.75), Vector3(-0.35, COUNTER_Y, 0.0))
 	camera.make_current()
+	_build_keep(back)
+
+
+## The head barkeep: past the far end of the bar, watching the lanes, his gun held low in both hands.
+func _build_keep(back: float) -> void:
+	_keep = character(self, KEEP_LOOK, Vector3(EDGE_X + 1.05, 0, back + 1.0), -90.0)
+	_keep.name = "HeadBarkeep"
+	_keep_rig = rig_of(_keep)
+	# Every suit colour is a player's, so shade him dark: he never reads as one of them.
+	var mesh: GeometryInstance3D = _keep.get_node_or_null("Armature/Skeleton3D/character mesh")
+	if mesh:
+		mesh.material_overlay = material(Color(0.03, 0.025, 0.03), 0.6)
+	_keep_gun = game_gun("firearm", self, KEEP_GUN_LENGTH)
+	for grip in [["GripR", Vector3(0.0, -0.1, 0.16)], ["GripL", Vector3(0.0, -0.06, -0.14)]]:
+		var g := Node3D.new()
+		g.name = grip[0]
+		g.position = grip[1]
+		_keep_gun.add_child(g)
+	_keep_gun.global_transform = _keep_hold(false, Vector3.ZERO)
+	_keep_rig.reach("R", _keep_gun.get_node("GripR"), 0.01)
+	_keep_rig.reach("L", _keep_gun.get_node("GripL"), 0.01)
+
+
+## Where the barkeep holds his gun: low across him, or up at the shoulder aimed at `target`.
+func _keep_hold(aiming: bool, target: Vector3) -> Transform3D:
+	var fwd := -_keep.global_basis.z.normalized()  # the character faces its -Z (character() turns it)
+	var right := fwd.cross(Vector3.UP).normalized()
+	if not aiming:
+		var at := _keep.global_position + fwd * 0.32 + right * 0.05 + Vector3.UP * 0.95
+		return Transform3D(Basis.looking_at(fwd * 1.0 + Vector3.DOWN * 0.7 - right * 0.4), at)
+	var at := _keep.global_position + fwd * 0.42 + right * 0.1 + Vector3.UP * 1.38
+	return Transform3D(Basis.looking_at(target - at), at)
+
+
+## Every peer: this player broke their glass. The barkeep gets to them in turn.
+func _call_keep(id: int) -> void:
+	if not is_instance_valid(_keep) or id in _keep_queue or is_shot(id):
+		return
+	_keep_queue.append(id)
+	if not _keep_busy:
+		_keep_next()
+
+
+func _keep_next() -> void:
+	while not _keep_queue.is_empty() and (is_shot(_keep_queue[0]) or not is_instance_valid(rigs.get(_keep_queue[0]))):
+		_keep_queue.pop_front()
+	if _keep_queue.is_empty():
+		_keep_busy = false
+		get_tree().create_timer(1.2).timeout.connect(_keep_lower)
+		return
+	_keep_busy = true
+	var id: int = _keep_queue.pop_front()
+	var victim: Node = rigs[id]
+	victim.hands_up()
+	sfx(SND_RACK, _keep_gun, 0.0)
+	var to: Vector3 = victim.model.global_position - _keep.global_position
+	var yaw_from := _keep.rotation.y
+	var yaw_to := atan2(-to.x, -to.z)
+	var from_xf := _keep_gun.global_transform
+	var turn := create_tween()
+	turn.tween_method(func(t: float) -> void:
+		if not is_instance_valid(_keep):
+			return
+		_keep.rotation.y = lerp_angle(yaw_from, yaw_to, t)
+		var aim := _keep_hold(true, victim.bone_position("head"))
+		_keep_gun.global_transform = from_xf.interpolate_with(aim, t), 0.0, 1.0, 0.4) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	turn.tween_interval(0.3)
+	turn.tween_callback(func() -> void:
+		fire_gun(_keep_gun)
+		shoot_dead(id, _keep_gun.get_node("Muzzle").global_position))
+	turn.tween_interval(0.55)
+	turn.tween_callback(_keep_next)
+
+
+## Back to watching, gun low, once nobody's left to shoot.
+func _keep_lower() -> void:
+	if _keep_busy or not is_instance_valid(_keep_gun):
+		return
+	var from_xf := _keep_gun.global_transform
+	create_tween().tween_method(func(t: float) -> void:
+		if not _keep_busy and is_instance_valid(_keep_gun):
+			_keep_gun.global_transform = from_xf.interpolate_with(_keep_hold(false, Vector3.ZERO), t), 0.0, 1.0, 0.5)
 
 
 func build_station(index: int, id: int, presence) -> void:
@@ -338,7 +432,7 @@ func on_result(id: int, result: Dictionary) -> void:
 		tween.parallel().tween_property(glass, "position:y", 0.05, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		tween.tween_callback(sfx.bind(SND_SMASH, glass, 0.0, 1.0))
 		tween.tween_property(glass, "scale", Vector3(1.6, 0.05, 1.6), 0.08)
-		react(id, BUST_REACTION, SWING_S + slide_s + 0.4)
+		get_tree().create_timer(SWING_S + slide_s + 0.45).timeout.connect(_call_keep.bind(id))
 		return
 	tween.tween_callback(sfx.bind(SND_STOP, glass, -4.0, 1.0))
 	react(id, PERFECT_REACTION if result.error < PERFECT else OK_REACTION, SWING_S + slide_s)

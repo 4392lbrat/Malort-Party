@@ -1,6 +1,9 @@
 extends "res://malort/minigames/shared/arena_minigame.gd"
 ## FIREWATER: a bar-room brawl with vodka and matches. Last one standing. The rules:
-##   - Bottles of vodka and boxes of matches lie around. Run over one to carry it; tap to throw ~5 m.
+##   - Bottles of vodka and boxes of matches drop from the sky (a shadow shows where). One that lands
+##     on a player stuns them for a moment. Run over one to carry it; tap to throw ~5 m.
+##   - Empty-handed, the same button pushes whoever is just in front: they're shoved back about
+##     1.5 m and drop what they carry. If fire gets them within PUSH_CREDIT_MS, the kill is the pusher's.
 ##   - A bottle leaves a puddle where it lands; a player it hits is soaked (and splashes the floor).
 ##     Walking through a puddle soaks you too. Wet wears off after WET_S.
 ##   - A match lights the puddle it lands in (fire spreads to touching puddles) and sets fire to the
@@ -14,16 +17,27 @@ extends "res://malort/minigames/shared/arena_minigame.gd"
 ##
 ## Everything is decided by the host and shown on every peer through RPCs:
 ##   Items: the host lays out the first ones in the round params and tops them up (_spawn_item_rpc).
+##   Every peer animates the fall itself; on the host, the landing decides who is stunned
+##   (_stun_rpc) and bounces the item off them (_bounce_rpc). Sudden-death bottles fall the same
+##   way (_sky_bottle_rpc) and smash into puddles.
 ##   Walking over an item picks it up if your hands are empty (_pickup_rpc). The controlling peer
-##   taps to ask the host to throw (_throw_request_rpc, with where it is and which way it faces);
+##   taps to ask the host to throw or, empty-handed, to push (_push_request_rpc -> _push_rpc: each
+##   victim's own peer applies the knockback, since it moves that player; _knock_loose_rpc).
+##   Throws: the controlling peer asks the host (_throw_request_rpc, with where it is and which way it faces);
 ##   the host flies the item along a fixed arc, checks walls and players each frame, and announces
 ##   where it landed and whom it hit (_land_rpc). Every peer animates the arc from _throw_rpc.
 ##   Fire: puddles (_puddle_rpc, _puddle_fire_rpc, _puddle_gone_rpc) and player states
 ##   (_status_rpc: wet, dry, singed, burning). Speed effects read those states, so the peer that
 ##   moves a player slows it down itself.
 
+## Every peer: someone threw (for tests; a point-blank throw can land before a frame shows it).
+signal item_thrown(kind: String, thrower_id: int)
 ## Host: a thrown item came down (for tests). hit_id is NOBODY for the floor or a wall.
 signal item_landed(kind: String, at: Vector3, hit_id: int, thrower_id: int)
+## Host: a push reached this player (for tests).
+signal player_pushed(pusher_id: int, victim_id: int)
+## Host: something fell on this player (for tests).
+signal player_stunned(id: int)
 
 const ROOM := Vector2(13.0, 9.0)  # floor size (x, z), metres
 const WALL_H := 1.1
@@ -41,6 +55,20 @@ const THROW_ARC_HEIGHT := 0.7  # extra height at the middle of the throw
 const HIT_RADIUS := 0.6
 const THROW_COOLDOWN_MS := 300
 const RESPAWN_SECONDS := 2.5
+
+const FALL_HEIGHT := 9.0  # items drop from above the top of the screen
+const FALL_S := 1.1
+const FALL_STAGGER_S := 0.12  # between the first items, which fall during the countdown
+const SHADOW_RADIUS := 0.42
+const BONK_RADIUS := 0.55  # a falling item this close to a player lands on them
+const STUN_S := 0.9
+
+const PUSH_RANGE := 1.3
+const PUSH_CONE := 0.35  # dot product: about 70 degrees either side of the way you face
+const PUSH_SPEED := 6.0  # knockback; ArenaPlayer.KNOCK_DECAY eases it off over about 1.5 m
+const PUSH_COOLDOWN_MS := 700
+const PUSH_CREDIT_MS := 2000  # fire within this long of a push is the pusher's kill
+const LOOSE_BLOCK_MS := 800  # a pushed player can't grab back the item they dropped at once
 
 const PUDDLE_RADIUS := 0.75
 const SPLASH_RADIUS := 0.55  # the puddle under a player a bottle hit
@@ -78,6 +106,12 @@ const SND_CRACKLE := AUDIO + "crackle.ogg"
 const SND_SCREAM := ["res://audio/unique/kato/kato scream1.ogg", "res://audio/unique/kato/kato scream2.ogg",
 	"res://audio/unique/kato/kato scream3.ogg", "res://audio/unique/kato/kato scream4.ogg"]
 const SND_ALARM := "res://minigames/junk_platform/audio/junk platform indicator alarm.ogg"
+const SND_PUSH := "res://audio/unique/disco dodge/dd shove.ogg"
+const SND_BONK := "res://minigames/junk_platform/audio/junk platform knocked down.ogg"
+const SND_LAND_BOTTLE := [AUDIO + "glass_down_1.ogg", AUDIO + "glass_down_2.ogg", AUDIO + "glass_down_3.ogg"]
+const SND_LAND_MATCHES := ["res://minigames/junk_platform/audio/debris foley/junk platform debris foley1.ogg",
+	"res://minigames/junk_platform/audio/debris foley/junk platform debris foley2.ogg",
+	"res://minigames/junk_platform/audio/debris foley/junk platform debris foley3.ogg"]
 ## A carried item hangs from the right fist (rig.hand(), whose +Y runs along the fingers), neck up.
 ## In the right hand (hand space, unscaled): the bottle hangs by its neck, the matches sit in the palm.
 const HELD_POSITION := {VODKA: Vector3(0, 0.9, 0), MATCHES: Vector3(0, 0.32, 0)}
@@ -90,15 +124,17 @@ var _fire_node: Node3D
 var _flame_mesh: QuadMesh
 var _drop_mesh: QuadMesh
 
-## Every peer: item id -> {kind, node, holder (player id or NOBODY), flight ({from, to, t, ...}) or null}.
+## Every peer: item id -> {kind, node, holder (player id or NOBODY), flight ({from, to, t, ...}) or
+## null, falling}, plus on the host {block_id, block_until}: who may not pick it up yet.
 var items: Dictionary = {}
 ## Every peer: player id -> item id they carry.
 var held: Dictionary = {}
 ## Every peer: puddle id -> {pos, radius, fire, node, disc, flames, light}, plus on the host
 ## {owner, until, ignite_at, ignite_owner} (times in ms).
 var puddles: Dictionary = {}
-## Every peer: player id -> {wet, singed, burning, slow_until (ms, local clock), fx: {...}}.
+## Every peer: player id -> {wet, singed, burning, slow_until, stun_until (ms, local clock), fx: {...}}.
 var status: Dictionary = {}
+var _shadow_mat: StandardMaterial3D
 
 var _next_item_id: int = 1  # host
 var _respawn_left: float = RESPAWN_SECONDS  # host
@@ -111,6 +147,9 @@ var _burning: Dictionary = {}  # host: player id -> {until, owner}
 var _sudden_death: bool = false  # host
 var _sudden_end_ms: int = 0  # host
 var _sudden_next: float = 0.0  # host
+var _stun_until: Dictionary = {}  # host: player id -> ms
+var _pushed_by: Dictionary = {}  # host: player id -> [pusher id, until ms]
+var _last_push_ms: Dictionary = {}  # host: player id -> time of their last push
 
 
 func _ready() -> void:
@@ -135,15 +174,20 @@ func make_round_params(_round_number: int, _total_rounds: int) -> Dictionary:
 
 func on_round_params() -> void:
 	super.on_round_params()
-	for entry in params.get("items", []):
-		_add_item(entry[0], entry[1], entry[2])
+	var list: Array = params.get("items", [])
+	for i in list.size():  # they rain in during the countdown, one after another
+		_add_item(list[i][0], list[i][1], list[i][2], i * FALL_STAGGER_S, false)
 
 
 func update_play(delta: float) -> void:
 	for id in players:
-		if controls(id) and is_alive(id) and action_pressed(id) and held.has(id):
+		# One button: throw what you carry, or push with empty hands.
+		if controls(id) and is_alive(id) and action_pressed(id) and not _is_stunned(id):
 			var p: Node3D = players[id]
-			_throw_request_rpc.rpc_id(1, id, p.position, p.net_facing)
+			if held.has(id):
+				_throw_request_rpc.rpc_id(1, id, p.position, p.net_facing)
+			else:
+				_push_request_rpc.rpc_id(1, id, p.position, p.net_facing)
 	_animate_flights(delta)
 	_animate_fire()
 	for id in players:  # a singed player limps while slowed
@@ -162,11 +206,18 @@ func update_play(delta: float) -> void:
 
 func speed_factor(id: int) -> float:
 	var s: Dictionary = status.get(id, {})
+	if _is_stunned(id):
+		return 0.0
 	if s.get("burning", false):
 		return BURN_SPEED
 	if Time.get_ticks_msec() < int(s.get("slow_until", 0)):
 		return SINGE_SLOW
 	return 1.0
+
+
+## Every peer: something fell on this player a moment ago (no moving, throwing or pushing).
+func _is_stunned(id: int) -> bool:
+	return Time.get_ticks_msec() < int(status.get(id, {}).get("stun_until", 0))
 
 
 func on_player_left(id: int) -> void:
@@ -267,8 +318,9 @@ func _random_spot() -> Vector3:
 		randf_range(ITEM_AREA.position.y, ITEM_AREA.end.y))
 
 
-## A random open spot on the floor, clear of tables, items, players and fire.
-func _free_spot(avoid: Array) -> Vector3:
+## A random open spot on the floor, clear of tables, items and fire (and players, unless it's a
+## drop mid-round: those may land on someone, who has the shadow as warning).
+func _free_spot(avoid: Array, avoid_players: bool = true) -> Vector3:
 	var best := Vector3.ZERO
 	for attempt in 30:
 		var at := _random_spot()
@@ -280,7 +332,7 @@ func _free_spot(avoid: Array) -> Vector3:
 			if _flat(at).distance_to(_flat(other)) < 0.9:
 				ok = false
 		for id in players:
-			if _flat(at).distance_to(_flat(players[id].position)) < 1.3:
+			if avoid_players and _flat(at).distance_to(_flat(players[id].position)) < 1.3:
 				ok = false
 		for pid in puddles:
 			if puddles[pid].fire and _flat(at).distance_to(_flat(puddles[pid].pos)) < puddles[pid].radius + 0.3:
@@ -302,20 +354,74 @@ func _host_respawn() -> void:
 	if wanted.is_empty():
 		return
 	wanted.shuffle()
-	_spawn_item_rpc.rpc(_next_item_id, wanted[0], _free_spot(taken))
+	_spawn_item_rpc.rpc(_next_item_id, wanted[0], _free_spot(taken, false))
 	_next_item_id += 1
 
 
 func _host_pickups() -> void:
+	var now := Time.get_ticks_msec()
 	for id in players:
-		if held.has(id) or not is_alive(id):
+		if held.has(id) or not is_alive(id) or now < int(_stun_until.get(id, 0)):
 			continue
 		var at := _flat(players[id].position)
 		for item_id in items:
 			var item: Dictionary = items[item_id]
-			if item.holder == NOBODY and item.flight == null and at.distance_to(_flat(item.node.position)) < PICKUP_RADIUS:
+			if item.holder != NOBODY or item.flight != null or item.falling:
+				continue
+			if item.get("block_id", NOBODY) == id and now < int(item.get("block_until", 0)):
+				continue
+			if at.distance_to(_flat(item.node.position)) < PICKUP_RADIUS:
 				_pickup_rpc.rpc(item_id, id)
 				break
+
+
+## Host: a dropped item came down. Anyone under it is stunned, and it bounces off them.
+func _host_item_down(item_id: int) -> void:
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty() or round_over or not playing:
+		return
+	var at: Vector3 = item.node.position
+	var bonked := _host_bonk(at)
+	if bonked != NOBODY:
+		var away := _flat(at) - _flat(players[bonked].position)
+		away = away.normalized() if away.length() > 0.05 else Vector2.RIGHT.rotated(randf() * TAU)
+		var to: Vector3 = players[bonked].position + Vector3(away.x, 0.0, away.y) * (BONK_RADIUS + 0.45)
+		to.x = clampf(to.x, -ROOM.x / 2.0 + 0.3, ROOM.x / 2.0 - 0.3)
+		to.z = clampf(to.z, -ROOM.y / 2.0 + 0.3, ROOM.y / 2.0 - 0.3)
+		_bounce_rpc.rpc(item_id, Vector3(to.x, 0.0, to.z))
+
+
+## Host: stun everyone alive within BONK_RADIUS of where something fell. Returns the closest, or NOBODY.
+func _host_bonk(at: Vector3) -> int:
+	var closest := NOBODY
+	var best := BONK_RADIUS
+	for id in alive_ids():
+		var d := _flat(at).distance_to(_flat(players[id].position))
+		if d < BONK_RADIUS:
+			_stun_until[id] = Time.get_ticks_msec() + int(STUN_S * 1000.0)
+			_stun_rpc.rpc(id)
+			player_stunned.emit(id)
+			if d < best:
+				best = d
+				closest = id
+	return closest
+
+
+## Host: the push lands on whoever is just in front of the pusher.
+func _push_victims(pusher: int, from: Vector3, facing: float) -> Dictionary:
+	var ahead := Vector2(sin(facing), cos(facing))
+	var hits := {}  # victim id -> direction they're shoved
+	for id in alive_ids():
+		if id == pusher:
+			continue
+		var to := _flat(players[id].position) - _flat(from)
+		if to.length() > PUSH_RANGE:
+			continue
+		if to.length() > 0.25 and to.normalized().dot(ahead) < PUSH_CONE:
+			continue
+		var dir := to.normalized() if to.length() > 0.25 else ahead
+		hits[id] = Vector3(dir.x, 0.0, dir.y)
+	return hits
 
 
 ## Host: move thrown items along their arcs; stop them at walls, tables and players.
@@ -357,7 +463,8 @@ func _land(item_id: int, at: Vector3, hit_id: int) -> void:
 	item_landed.emit(kind, at, hit_id, thrower)
 
 
-func _drop_held(id: int) -> void:
+## Put down what this player carries, at their feet (or at `where`, the host's view of them).
+func _drop_held(id: int, where = null) -> void:
 	var item_id: int = held[id]
 	held.erase(id)
 	var item: Dictionary = items.get(item_id, {})
@@ -365,7 +472,7 @@ func _drop_held(id: int) -> void:
 		return
 	item.holder = NOBODY
 	item.node.get_node("Ring").visible = true
-	var at: Vector3 = players[id].position if players.has(id) else item.node.global_position
+	var at: Vector3 = where if where != null else (players[id].position if players.has(id) else item.node.global_position)
 	item.node.reparent(_items_node, false)
 	item.node.position = Vector3(at.x, 0.0, at.z)
 	item.node.rotation = Vector3.ZERO
@@ -412,6 +519,9 @@ func _fire_contact(id: int, owner: int) -> void:
 	var now := Time.get_ticks_msec()
 	if not is_alive(id) or _burning.has(id) or now < int(_grace_until.get(id, 0)):
 		return
+	var pushed: Array = _pushed_by.get(id, [])
+	if not pushed.is_empty() and now < int(pushed[1]):
+		owner = pushed[0]  # shoved into it: the pusher's kill
 	if _wet_until.has(id) or _singed.has(id):
 		_wet_until.erase(id)
 		_burning[id] = {"until": now + int(BURN_S * 1000.0), "owner": owner}
@@ -474,15 +584,23 @@ func _host_sudden_death(delta: float) -> void:
 	if _sudden_next > 0.0:
 		return
 	_sudden_next = SUDDEN_DEATH_EVERY_S
-	_add_puddle(_random_spot(), PUDDLE_RADIUS, SUDDEN_DEATH_FUSE_S)
+	_sky_bottle_rpc.rpc(_random_spot())  # it smashes into a puddle that catches fire
+
+
+## Host: a sudden-death bottle hit the floor.
+func _host_sky_bottle_down(at: Vector3) -> void:
+	if round_over:
+		return
+	_host_bonk(at)
+	_add_puddle(at, PUDDLE_RADIUS, SUDDEN_DEATH_FUSE_S)
 
 
 # --- Every peer --------------------------------------------------------------------------------
 
-func _add_item(item_id: int, kind: String, at: Vector3) -> void:
+## A new item drops from the sky onto `at`, after `delay`. bonks: the host checks who it lands on.
+func _add_item(item_id: int, kind: String, at: Vector3, delay: float, bonks: bool) -> void:
 	var node := Node3D.new()
 	node.name = "Item%d" % item_id
-	node.position = at
 	node.rotation.y = randf() * TAU
 	node.scale = Vector3.ONE * FLOOR_SCALE
 	_items_node.add_child(node)
@@ -494,7 +612,47 @@ func _add_item(item_id: int, kind: String, at: Vector3) -> void:
 	var ring := cylinder(node, 0.2, 0.01, Vector3(0, 0.006, 0),
 		material(Color(0.35, 0.7, 1.0) if kind == VODKA else Color(1.0, 0.45, 0.1), 0.35, 0.6))
 	ring.name = "Ring"
-	items[item_id] = {"kind": kind, "node": node, "holder": NOBODY, "flight": null}
+	ring.visible = false
+	items[item_id] = {"kind": kind, "node": node, "holder": NOBODY, "flight": null, "falling": true}
+	_drop_from_sky(node, at, delay, _item_down.bind(item_id, bonks))
+
+
+## Every peer: an item hit the floor.
+func _item_down(item_id: int, bonks: bool) -> void:
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty():
+		return
+	item.falling = false
+	item.node.get_node("Ring").visible = true
+	sfx(SND_LAND_BOTTLE if item.kind == VODKA else SND_LAND_MATCHES, item.node, -8.0)
+	if bonks and multiplayer.is_server():
+		_host_item_down(item_id)
+
+
+## Every peer: drop `node` from FALL_HEIGHT onto `at`, tumbling, with a shadow on the floor that
+## grows as it comes (as in the game's junk-throwing minigame), then call `landed`.
+func _drop_from_sky(node: Node3D, at: Vector3, delay: float, landed: Callable) -> void:
+	node.position = at + Vector3.UP * FALL_HEIGHT
+	if _shadow_mat == null:
+		_shadow_mat = material(Color(0.0, 0.0, 0.0), 0.72)
+	var shadow := cylinder(_items_node, SHADOW_RADIUS, 0.01, Vector3(at.x, 0.009, at.z), _shadow_mat)
+	shadow.scale = Vector3(0.15, 1.0, 0.15)
+	var tumble := Vector3(randf_range(-1.0, 1.0), 0.0, randf_range(-1.0, 1.0)).normalized()
+	var tween := create_tween()
+	if delay > 0.0:
+		tween.tween_interval(delay)
+	tween.tween_method(func(t: float) -> void:
+		if not is_instance_valid(node):
+			return
+		node.position.y = at.y + FALL_HEIGHT * (1.0 - t * t)  # speeding up, like a real fall
+		node.rotation.x = tumble.x * TAU * 2.0 * t  # whole turns, so it lands upright
+		node.rotation.z = tumble.z * TAU * 2.0 * t
+		shadow.scale = Vector3(lerpf(0.15, 1.0, t), 1.0, lerpf(0.15, 1.0, t)), 0.0, 1.0, FALL_S)
+	tween.tween_callback(func() -> void:
+		shadow.queue_free()
+		if is_instance_valid(node):
+			node.rotation = Vector3(0.0, node.rotation.y, 0.0)
+			landed.call())
 
 
 func _animate_flights(_delta: float) -> void:
@@ -533,7 +691,7 @@ static func _flat(v: Vector3) -> Vector2:
 
 func _status_of(id: int) -> Dictionary:
 	if not status.has(id):
-		status[id] = {"wet": false, "singed": false, "burning": false, "slow_until": 0, "fx": {}}
+		status[id] = {"wet": false, "singed": false, "burning": false, "slow_until": 0, "stun_until": 0, "fx": {}}
 	return status[id]
 
 
@@ -552,6 +710,8 @@ func _show_status(id: int) -> void:
 	else:
 		p.set_status("SINGED" if s.singed else "")
 		_overlay(p, material(Color(0.1, 0.07, 0.05), 0.35) if s.singed else null)
+	if _is_stunned(id) and not s.burning:
+		p.set_status("DAZED")
 	if s.wet and not s.fx.has("drips"):
 		s.fx.drips = _drips(p)
 	if s.fx.has("drips"):
@@ -652,7 +812,112 @@ func _smoke(parent: Node3D, pos: Vector3, amount: int) -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _spawn_item_rpc(item_id: int, kind: String, at: Vector3) -> void:
-	_add_item(item_id, kind, at)
+	_add_item(item_id, kind, at, 0.0, true)
+
+
+## An item that fell on someone bounces off them to `to`.
+@rpc("authority", "call_local", "reliable")
+func _bounce_rpc(item_id: int, to: Vector3) -> void:
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty() or item.holder != NOBODY:
+		return
+	var node: Node3D = item.node
+	var from := node.position
+	create_tween().tween_method(func(t: float) -> void:
+		if is_instance_valid(node) and items.has(item_id) and items[item_id].holder == NOBODY:
+			node.position = from.lerp(to, t) + Vector3.UP * 0.6 * 4.0 * t * (1.0 - t), 0.0, 1.0, 0.35)
+
+
+## Something fell on this player: dazed for STUN_S.
+@rpc("authority", "call_local", "reliable")
+func _stun_rpc(id: int) -> void:
+	var s := _status_of(id)
+	s.stun_until = Time.get_ticks_msec() + int(STUN_S * 1000.0)
+	var p: Node3D = players.get(id)
+	if p == null or not p.alive:
+		return
+	sfx(SND_BONK, p, -2.0)
+	p.rig.action("flinch", 1.0, 0.05, 0.4)
+	_smoke(p, Vector3(0, 1.9, 0), 10)
+	_show_status(id)
+	get_tree().create_timer(STUN_S).timeout.connect(_show_status.bind(id))
+
+
+## A sudden-death bottle falls from the sky and smashes where it lands.
+@rpc("authority", "call_local", "reliable")
+func _sky_bottle_rpc(at: Vector3) -> void:
+	var node := Node3D.new()
+	node.scale = Vector3.ONE * FLOOR_SCALE
+	node.rotation.y = randf() * TAU
+	_items_node.add_child(node)
+	props.vodka_bottle(node)
+	_drop_from_sky(node, at, 0.0, func() -> void:
+		sfx(SND_SMASH, at, -4.0)
+		node.queue_free()
+		if multiplayer.is_server():
+			_host_sky_bottle_down(at))
+
+
+## Controlling peer -> host: push with empty hands, from here, this way.
+@rpc("any_peer", "call_local", "reliable")
+func _push_request_rpc(player_id: int, from: Vector3, facing: float) -> void:
+	if not multiplayer.is_server() or round_over or not playing:
+		return
+	var sender := multiplayer.get_remote_sender_id()
+	if not GameManager.local_game and sender != player_id and sender != 0:
+		return  # online, only a player's own peer pushes for them
+	var now := Time.get_ticks_msec()
+	if held.has(player_id) or not is_alive(player_id) or now < int(_stun_until.get(player_id, 0)):
+		return
+	if now - int(_last_push_ms.get(player_id, -PUSH_COOLDOWN_MS)) < PUSH_COOLDOWN_MS:
+		return
+	_last_push_ms[player_id] = now
+	var ours: Vector3 = players[player_id].position
+	if _flat(from).distance_to(_flat(ours)) > 1.5:
+		from = ours
+	var hits := _push_victims(player_id, from, facing)
+	_push_rpc.rpc(player_id, hits)
+	for id in hits:
+		_pushed_by[id] = [player_id, now + PUSH_CREDIT_MS]
+		player_pushed.emit(player_id, id)
+		if held.has(id):
+			var item: Dictionary = items[held[id]]
+			item.block_id = id
+			item.block_until = now + LOOSE_BLOCK_MS
+			_knock_loose_rpc.rpc(id, players[id].position)
+
+
+## Every peer: the pusher shoves; each victim's own peer (which moves them) knocks them back.
+@rpc("authority", "call_local", "reliable")
+func _push_rpc(pusher: int, hits: Dictionary) -> void:
+	var p: Node3D = players.get(pusher)
+	if p:
+		p.rig.shove()
+		sfx(SND_PUSH, p, -2.0 if hits.is_empty() else 2.0, 1.15 if hits.is_empty() else 1.0)
+	for id in hits:
+		var victim: Node3D = players.get(id)
+		if victim == null or not victim.alive:
+			continue
+		victim.rig.stagger()
+		if victim.is_multiplayer_authority():
+			victim.knock(hits[id] * PUSH_SPEED)
+
+
+## A push knocked what this player carried out of their hands, at `at` (the host's view of them).
+@rpc("authority", "call_local", "reliable")
+func _knock_loose_rpc(id: int, at: Vector3) -> void:
+	if not held.has(id):
+		return
+	var item_id: int = held[id]
+	_drop_held(id, at)
+	var item: Dictionary = items.get(item_id, {})
+	if item.is_empty():
+		return
+	sfx(SND_LAND_BOTTLE if item.kind == VODKA else SND_LAND_MATCHES, at, -6.0)
+	var node: Node3D = item.node
+	create_tween().tween_method(func(t: float) -> void:  # it pops out of their hands, lands at their feet
+		if is_instance_valid(node) and items.has(item_id) and items[item_id].holder == NOBODY:
+			node.position.y = 0.5 * 4.0 * t * (1.0 - t), 0.0, 1.0, 0.3)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -709,6 +974,7 @@ func _throw_rpc(item_id: int, player_id: int, from: Vector3, to: Vector3) -> voi
 	item.node.rotation = Vector3.ZERO
 	item.node.scale = Vector3.ONE
 	item.flight = {"from": from, "to": to, "t": 0.0, "host_t": 0.0, "thrower": player_id}
+	item_thrown.emit(item.kind, player_id)
 	var p: Node3D = players.get(player_id)
 	if p:
 		p.rig.throw()

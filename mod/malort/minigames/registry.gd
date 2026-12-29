@@ -20,8 +20,8 @@ const MINIGAMES: Dictionary = {
 	},
 	"Firewater": {
 		"icon": "res://malort/minigames/firewater/icon.png",
-		"brief": "Run over vodka or matches to grab one, then throw it. Last one standing.\n\nA bottle soaks the floor and anyone it hits. A match lights anything wet.\nFire singes you if you're dry, and burns you if you're wet.",
-		"controls": [["MOVE", 6, 13], ["THROW", 0, 17]],
+		"brief": "Vodka and matches fall from the sky: mind the shadows. Run over one to grab it, then throw it. Empty-handed, push: they drop what they carry. Last one standing.\n\nA bottle soaks the floor and anyone it hits. A match lights anything wet.\nFire singes you if you're dry, and burns you if you're wet.",
+		"controls": [["MOVE", 6, 13], ["THROW / PUSH", 0, 17]],
 	},
 }
 

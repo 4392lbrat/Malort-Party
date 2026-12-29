@@ -138,6 +138,37 @@ func bubbles(parent: Node) -> CPUParticles3D:
 	return p
 
 
+## A one-off puff of grey gun smoke at the parent's origin; it frees itself.
+func smoke_puff(parent: Node, amount: int) -> void:
+	var p := CPUParticles3D.new()
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.09, 0.09)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.vertex_color_use_as_albedo = true
+	quad.material = mat
+	p.mesh = quad
+	p.amount = amount
+	p.lifetime = 1.4
+	p.one_shot = true
+	p.explosiveness = 0.8
+	p.direction = Vector3.UP
+	p.spread = 60.0
+	p.initial_velocity_min = 0.1
+	p.initial_velocity_max = 0.4
+	p.gravity = Vector3(0, 0.35, 0)
+	p.scale_amount_min = 0.8
+	p.scale_amount_max = 2.2
+	var ramp := Gradient.new()
+	ramp.colors = PackedColorArray([Color(0.75, 0.72, 0.68, 0.75), Color(0.5, 0.5, 0.5, 0.0)])
+	p.color_ramp = ramp
+	parent.add_child(p)
+	p.emitting = true
+	get_tree().create_timer(2.0).timeout.connect(p.queue_free)
+
+
 static func set_bubbles(p: CPUParticles3D, rise: float) -> void:
 	p.emitting = rise > 0.02
 	p.initial_velocity_min = rise * 0.6 / p.lifetime

@@ -3,7 +3,9 @@ extends "res://malort/minigames/shared/bar_minigame.gd"
 ## and there's no line on the glass: closest to it wins; over the brim is a spill. The tap speeds up
 ## the longer you hold, and keeps dripping for a moment after you let go (the drip is the same for
 ## everyone in a round, but unannounced). A head of foam rides on the beer while it pours and settles
-## after; only the beer counts.
+## after; only the beer counts. Spill it and the house deals with you: a flap in the tap column opens,
+## a little revolver swings out on an arm, turns on the bartender and shoots them (every peer, from the
+## result, like the rest of the show).
 
 const SPACING := 0.8
 const COUNTER_Y := 1.0
@@ -16,6 +18,9 @@ const DRIP_SECONDS := 0.8
 const FOAM_BUILD := 0.15  # the head is fully up once the glass is this full
 const FOAM_REST := 0.012  # metres of head left once it settles
 const FOAM_SETTLE_S := 1.6
+const GUN_Y := COUNTER_Y + 0.3  # where the house gun comes out of the tap column
+const GUN_ARM := 0.18
+const GUN_LENGTH := 0.3
 
 const SND_POUR := AUDIO + "pour_loop.ogg"
 const SND_DRIP := AUDIO + "drip.ogg"
@@ -36,10 +41,12 @@ var _pouring: Dictionary = {}  # id -> the tap is open (on screen)
 var _spilled: Dictionary = {}  # id -> the splash has played
 var _pour_sound: Dictionary = {}  # id -> the looping pour while the tap is open
 var _liquid_mat: StandardMaterial3D
+var _house_gun: Dictionary = {}  # id -> {flap, swing, gun}: folded away until a spill
 
 
 func _ready() -> void:
 	play_seconds = 12.0
+	results_seconds = 4.5  # a spill at the last moment still gets the house gun
 	super._ready()
 
 
@@ -105,6 +112,7 @@ func build_station(index: int, id: int, presence) -> void:
 	grip.position = Vector3(0, 0.14, 0)
 	handle_pivot.add_child(grip)
 	_grip[id] = grip
+	_build_house_gun(root, id, chrome)
 	# The glass and what's in it (meshes rebuilt as it fills, in _show_level).
 	var glass_base := Vector3(0, COUNTER_Y, 0.02)
 	props.pint_glass(root).position = glass_base
@@ -133,6 +141,61 @@ func build_station(index: int, id: int, presence) -> void:
 	root.add_child(omni)
 	station_label(root, id, presence, Vector3(0, COUNTER_Y - 0.22, 0.4))
 	_level[id] = 0.0
+
+
+## The house gun, folded away in the tap column: a flap on the column's front (hinged at its top),
+## and behind it an arm that swings out toward the glass side with a little revolver on the end.
+func _build_house_gun(root: Node3D, id: int, steel: Material) -> void:
+	var flap := Node3D.new()
+	flap.position = Vector3(-0.2, GUN_Y + 0.045, 0.057)
+	root.add_child(flap)
+	box(flap, Vector3(0.05, 0.08, 0.006), Vector3(0, -0.04, 0.003), dressing.surface("dark_steel"))
+	var arm := Node3D.new()
+	arm.position = Vector3(-0.2, GUN_Y, 0.04)
+	arm.rotation.y = 0.45  # it comes out angled toward the glass, so the shot clears the column
+	root.add_child(arm)
+	var swing := Node3D.new()  # rotation.x 0: folded down inside the column; -PI/2: out in front
+	swing.visible = false
+	swing.scale = Vector3.ONE * 0.01
+	arm.add_child(swing)
+	box(swing, Vector3(0.018, GUN_ARM, 0.018), Vector3(0, -GUN_ARM / 2.0, 0), steel)
+	var mount := Node3D.new()
+	mount.position = Vector3(0, -GUN_ARM, 0)
+	mount.rotation.x = -PI / 2.0  # the barrel (-Z) along the arm, pointing out
+	swing.add_child(mount)
+	var gun := game_gun("revolver", mount, GUN_LENGTH)
+	_house_gun[id] = {"flap": flap, "swing": swing, "gun": gun}
+
+
+## Every peer: the spill is in, so the house gun comes out and shoots this player's bartender.
+func _execute(id: int) -> void:
+	var hg: Dictionary = _house_gun.get(id, {})
+	var rig: Node = rigs.get(id)
+	if hg.is_empty() or not is_instance_valid(rig) or is_shot(id):
+		return
+	var swing: Node3D = hg.swing
+	var gun: Node3D = hg.gun
+	sfx(SND_SERVO, swing, -2.0)
+	rig.hands_up()
+	var open := create_tween()
+	open.tween_property(hg.flap, "rotation:x", -1.9, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	open.tween_callback(func() -> void: swing.visible = true)
+	open.tween_property(swing, "scale", Vector3.ONE, 0.12)
+	open.parallel().tween_property(swing, "rotation:x", -PI / 2.0, 0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	open.tween_callback(func() -> void:  # swivel onto the player's head
+		sfx(SND_SERVO, swing, -6.0, 1.3)
+		var from := gun.global_basis.get_rotation_quaternion()
+		var to := Basis.looking_at(rig.bone_position("head") - gun.global_position, Vector3.UP).get_rotation_quaternion()
+		create_tween().tween_method(func(t: float) -> void:
+			if is_instance_valid(gun):
+				gun.global_basis = Basis(from.slerp(to, t)), 0.0, 1.0, 0.35).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT))
+	open.tween_interval(0.6)
+	open.tween_callback(func() -> void:
+		fire_gun(gun)
+		shoot_dead(id, gun.get_node("Muzzle").global_position)
+		# Blood on the bar top where they stood, clear of the spill puddle, where the camera sees it.
+		var bar_top: Vector3 = (_liquid[id] as Node3D).global_position + Vector3(0.3, 0.05, -0.12)
+		blood_decal(bar_top, Vector3.DOWN, Vector3(0.5, 0.3, 0.5), POOL.pick_random()))
 
 
 ## target: the fill to aim for, a whole percent; flow: starting speed (glass per second); ramp: how
@@ -204,10 +267,11 @@ func on_result(id: int, result: Dictionary) -> void:
 	var tween := create_tween()
 	tween.tween_method(_set_level.bind(id), start, float(result.level), DRIP_SECONDS)
 	tween.tween_callback(_stop_stream.bind(id))
-	var reaction := OK_REACTION
 	if result.bust:
-		reaction = BUST_REACTION
-	elif result.error < PERFECT:
+		get_tree().create_timer(DRIP_SECONDS).timeout.connect(_execute.bind(id))
+		return
+	var reaction := OK_REACTION
+	if result.error < PERFECT:
 		reaction = PERFECT_REACTION
 	elif float(result.level) <= 0.0:
 		reaction = MISS_REACTION

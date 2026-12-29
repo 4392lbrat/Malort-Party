@@ -13,6 +13,8 @@ const BLEND := 0.15
 const REMOTE_SMOOTHING := 18.0
 const RUN_ANIM_SPEED := 4.2  # the running cycle matches about this ground speed (m/s)
 const STEP_SECONDS := 0.4  # between footsteps at full speed (the cycle is 0.8 s, two steps)
+const KNOCK_DECAY := 12.0  # m/s², how fast a knockback eases off (6 m/s carries 1.5 m)
+const KNOCK_CONTROL := 3.0  # above this knockback speed (m/s) the player can't steer at all
 const SND_STEPS := ["res://audio/sfx/footstep_floor1.ogg", "res://audio/sfx/footstep_floor2.ogg",
 	"res://audio/sfx/footstep_floor3.ogg", "res://audio/sfx/footstep_floor4.ogg",
 	"res://audio/sfx/footstep_floor5.ogg", "res://audio/sfx/footstep_floor6.ogg"]
@@ -31,6 +33,7 @@ var rig: Node  # rig.gd: animations, hands
 var run_anim: String = RUN_ANIM  # the arena may swap it (an injured run)
 
 var _step_left: float = 0.0
+var knock_velocity := Vector3.ZERO  # authority: a push, easing off
 
 ## Synced from the authority to everyone else.
 var net_position: Vector3
@@ -96,12 +99,15 @@ func _physics_process(delta: float) -> void:
 		var dir := Vector3(move.x, 0.0, move.y)
 		if dir.length() > 1.0:
 			dir = dir.normalized()
-		velocity.x = dir.x * speed * arena.speed_factor(id)
-		velocity.z = dir.z * speed * arena.speed_factor(id)
+		var factor: float = arena.speed_factor(id)
+		var control := 1.0 - clampf(knock_velocity.length() / KNOCK_CONTROL, 0.0, 1.0)
+		velocity.x = dir.x * speed * factor * control + knock_velocity.x
+		velocity.z = dir.z * speed * factor * control + knock_velocity.z
 		velocity.y = 0.0
 		move_and_slide()
 		position.y = 0.0
-		net_moving = dir.length() > 0.15
+		knock_velocity = knock_velocity.move_toward(Vector3.ZERO, KNOCK_DECAY * delta)
+		net_moving = dir.length() > 0.15 and factor > 0.0
 		if net_moving:
 			net_facing = rotate_toward(net_facing, atan2(dir.x, dir.z), delta * 12.0)
 		net_position = position
@@ -121,6 +127,11 @@ func _animate(delta: float) -> void:
 	if _step_left <= 0.0:
 		_step_left = STEP_SECONDS
 		arena.sfx(SND_STEPS, self, -12.0)
+
+
+## Authority only: shove this player (a velocity that eases off; they can't steer while it's strong).
+func knock(v: Vector3) -> void:
+	knock_velocity = Vector3(v.x, 0.0, v.z)
 
 
 ## Every peer, when the host says this player died.

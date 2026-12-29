@@ -248,6 +248,46 @@ func _throw_release(token: int) -> void:
 		_reach("R", [Vector3(1.6, 2.2, 0.5), true], 0.09, Vector3(0.0, 1.0, 1.6))
 
 
+## A two-handed shove: both palms out at chest height, leaning in, then back.
+func shove() -> void:
+	_reaction_token += 1
+	for side in ["L", "R"]:
+		var z := 0.4 if side == "R" else -0.4
+		_reach(side, [Vector3(1.7, 2.15, z), true], 0.07, Vector3(-0.5, 0.6, z * 4.0))
+	nudge("spine", Vector3(0, 0, -12), 0.08)
+	get_tree().create_timer(0.3).timeout.connect(_end_reaction.bind(_reaction_token))
+
+
+## Where a bone is now, in world space (the pose as last computed).
+func bone_position(bone_name: String) -> Vector3:
+	var bone := skeleton.find_bone(bone_name)
+	if bone < 0:
+		return model.global_position + Vector3.UP * 1.5
+	return skeleton.global_transform * skeleton.get_bone_global_pose(bone).origin
+
+
+## Shot dead: let go of everything and drop, for good.
+func die_shot() -> void:
+	_reaction_token += 1
+	release("", 0.05)
+	for bone in ["spine", "chest", "head"]:
+		nudge(bone, Vector3.ZERO, 0.05)
+	action("die_standing", 1.0, 0.05, 0.0, true)
+
+
+## Shoved: rock back with a flinch, then recover.
+func stagger(seconds: float = 0.5) -> void:
+	_reaction_token += 1
+	var token := _reaction_token
+	action("flinch", 1.2, 0.05, seconds)
+	lean(-22.0, 0.08)
+	nudge("head", Vector3(0, 0, 14), 0.08)
+	get_tree().create_timer(seconds).timeout.connect(func() -> void:
+		if token == _reaction_token:
+			lean(0.0, 0.3)
+			nudge("head", Vector3.ZERO, 0.3))
+
+
 ## Arms up and a couple of hops.
 func cheer() -> void:
 	hands_up(1.7)
