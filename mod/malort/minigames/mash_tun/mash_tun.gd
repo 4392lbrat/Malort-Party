@@ -8,23 +8,27 @@ extends "res://malort/minigames/shared/arena_minigame.gd"
 ##     the middle) and breathe in and out a little. A float dips under each player on it and tips
 ##     toward them (looks only: a slide toward the low side tipped lone players at the rim off);
 ##     CROWD or more on one sinks it under them for a moment (SINK_S).
-##   - Surges (SURGE_AT): a klaxon, the valves open, the mash rises a step (LEVELS) and the floats
-##     drift faster. Each surge waterlogs a few floats, which go down for good, until FINAL_FLOATS
-##     are left. The ledges on the vat wall go under one by one; the agitator hub in the middle can
-##     only be reached from the mash once the mash is high enough.
-##   - In the mash you flounder slowly, chest deep. Hop next to a float, ledge or the hub (one no more
-##     than CLIMB_HIGH above the mash) to climb out. After DROWN_S in the mash you drown: the kill is
-##     whoever shoved you in (+1). A shove also knocks a climber back in.
-##   - Points (arena): +1 a kill, +1 the last one standing; time up: everyone left survives (+1).
-##   - Drinks: drowned (2, drink); drowned someone (1, give); climbed back out (1, give, once a
-##     round); last one standing (1, give).
+##   - Surges (SURGE_AT): a klaxon, the valves open, the mash rises a step (LEVELS, the first RISES
+##     surges) and the floats drift faster. Each surge waterlogs a float or two, which go down for
+##     good, until FINAL_FLOATS are left. The ledges on the vat wall go under one by one; the
+##     agitator hub in the middle can only be reached from the mash once the mash is high enough.
+##   - LIVES each (pips over your head). Going into the mash costs one. You flounder slowly, chest
+##     deep: hop next to a float, ledge or the hub (one no more than CLIMB_HIGH above the mash) to
+##     climb out. Still in after DROWN_S (climbing stops the clock) costs another, and the foreman
+##     fishes you out onto the nearest float. Out of lives, you drown: the kill is whoever shoved
+##     you in (+1). A shove also knocks a climber back in.
+##   - No time limit: the round ends with one left (MAX_PLAY_S is only a safety net; then everyone
+##     left survives, +1).
+##   - Points (arena): +1 a kill, +1 the last one standing.
+##   - Drinks: out of lives (2, drink); knocked someone out (1, give); last one standing (1, give).
 ##
 ## Online: every peer moves the floats itself (their rings are fixed; the host's params say which
 ## floats waterlog at each surge) from the time since play started, so they cost no traffic. Each
 ## player's own peer moves them and judges their footing (arena_player.gd: GROUND, AIR, SWIM, CLIMB,
 ## synced). The host
-## decides shoves (_push_request_rpc -> _windup_rpc, then _push_rpc), crowd sinkings (_sink_rpc) and
-## drownings (from the synced states).
+## decides shoves (_push_request_rpc -> _windup_rpc, then _push_rpc), crowd sinkings (_sink_rpc),
+## lives (_lives_rpc), fishing out (_fished_rpc: the player's own peer moves them) and drownings
+## (from the synced states).
 
 ## Every peer: a shove landed. hits: who was knocked.
 signal shove_landed(pusher: int, hits: Array)
@@ -34,6 +38,8 @@ signal surged(index: int)
 signal went_in(id: int, by: int)
 ## Host: this player climbed back out.
 signal climbed_out(id: int)
+## Host: this player ran out of time in the mash and the foreman fished them out.
+signal fished_out(id: int)
 
 const VAT_R := 5.8  # inside the staves
 const WALL_TOP := 3.4
@@ -52,7 +58,7 @@ const INNER_KINDS := ["tub", "crate", "cask", "crate", "cask"]
 const OUTER_KINDS := ["raft", "cask", "crate", "tub", "cask", "raft", "crate", "cask"]
 const RINGS := [[1.95, 0.1, 0.13], [3.9, 0.1, -0.09]]  # radius, breathing in and out, turn (rad/s)
 const BREATHE := 0.45  # rad/s
-const FINAL_FLOATS := 4  # left after the last surge
+const FINAL_FLOATS := 2  # left after the last surge
 const STIR := 0.35  # each surge turns the rings this much faster again
 const DIP := 0.06  # a cask sinks this much under each player on it
 const TIP_DEG := 9.0  # a cask tips this far toward its players (all on the rim)
@@ -64,15 +70,19 @@ const HUB_R := 0.7
 const HUB_TOP := 2.9
 const LEDGES := [[150.0, 0.5], [210.0, 1.6]]  # angle round the vat (0 = toward the camera), top
 const LEDGE_SIZE := Vector3(2.6, 0.0, 0.9)  # along the wall, -, out from it
-const LEVELS := [0.0, 0.55, 1.1, 1.65, 2.2, 2.6]
-const SURGE_AT := [8.0, 22.0, 36.0, 50.0, 64.0]  # seconds into play
+const LEVELS := [0.0, 0.55, 1.1, 1.65, 2.2, 2.6]  # the mash after each rise
+const SURGE_AT := [8.0, 22.0, 36.0, 50.0, 64.0, 78.0, 92.0]  # seconds into play
+const RISES := 5  # the first surges raise the mash; the later ones only sink a float each
 const WARN_S := 1.8  # the klaxon, before the valves open
 const RISE_S := 3.0
 const LOG_WARN_S := 2.5  # a waterlogged cask bubbles this long, then goes down
 const LOG_SINK_S := 2.0
 const CLIMB_HIGH := 0.9
 const CLIMB_REACH := 0.75
-const DROWN_S := 3.0
+const DROWN_S := 3.0  # in the mash this long: another life gone
+const LIVES := 3
+const MAX_PLAY_S := 300.0
+const FISH_GRACE_MS := 2000  # after fishing someone out, until their own peer has moved them
 
 const PUSH_RANGE := 1.4
 const PUSH_CONE := 0.35
@@ -115,8 +125,9 @@ var _in_since: Dictionary = {}  # every peer: id -> when (ms) they went in, for 
 var _pushed_by: Dictionary = {}  # host: id -> [pusher, until ms]
 var _dunked_by: Dictionary = {}  # host: id -> who put them in the mash (while they're in)
 var _under_ms: Dictionary = {}  # host: id -> ms spent floundering this time (climbing stops the clock)
-var _climbing: Dictionary = {}  # host: id -> they climbed (not just floated back up on a cask)
-var _climb_given: Dictionary = {}  # host: "climbed back out" already given this round
+var _fishing: Dictionary = {}  # host: id -> when (ms) they were fished out (FISH_GRACE_MS)
+var lives: Dictionary = {}  # every peer: id -> lives left (the host's word)
+var _pips: Dictionary = {}  # every peer: id -> the pips over their head
 var _crowded_since: Dictionary = {}  # host: cask -> ms
 var _windups: Array = []  # host: [pusher, from, facing, lands at ms]
 var _last_push_ms: Dictionary = {}  # host
@@ -126,7 +137,7 @@ var _last_host_ms := 0
 
 
 func _ready() -> void:
-	play_seconds = 90.0
+	play_seconds = MAX_PLAY_S  # a safety net: the round ends with one left
 	results_seconds = 5.0
 	ambience_sound = SND_HUM
 	ambience_db = -24.0
@@ -472,6 +483,13 @@ func make_round_params(_round_number: int, _total_rounds: int) -> Dictionary:
 	return {"logged": order.slice(0, maxi(casks.size() - FINAL_FLOATS, 0))}
 
 
+func on_round_params() -> void:
+	super.on_round_params()
+	for id in players:
+		lives[id] = LIVES
+		_show_lives(id)
+
+
 func on_play_started() -> void:
 	super.on_play_started()
 	_t0_ms = Time.get_ticks_msec()
@@ -508,8 +526,8 @@ func _move_casks(t: float) -> void:
 	_mash.position.y = level - 0.02
 	_mash_mat.uv1_offset = Vector3(t * 0.01, t * 0.006, 0)
 	var turned := t  # the rings turn faster after each surge
-	for s in SURGE_AT:
-		turned += STIR * maxf(0.0, t - float(s) - WARN_S)
+	for s in RISES:
+		turned += STIR * maxf(0.0, t - float(SURGE_AT[s]) - WARN_S)
 	var riders := _riders()
 	for i in casks.size():
 		var c: AnimatableBody3D = casks[i]
@@ -556,24 +574,27 @@ func _logged_drop(i: int, t: float) -> float:
 	return 0.12 * bubbling + 3.0 * sinking * sinking
 
 
-## When float i starts to waterlog (play seconds), or -1. The logged floats are shared out over the
-## surges, the later ones taking any extra.
+## When float i starts to waterlog (play seconds), or -1. The surges after the RISES take one each;
+## the rest are shared out over the rises, the later ones taking any extra.
 func _logged_at(i: int) -> float:
 	var order: Array = params.get("logged", [])
 	var k := order.find(i)
 	if k < 0:
 		return -1.0
-	var n := SURGE_AT.size()
-	for s in n:
-		if k < (s + 1) * order.size() / n:
-			return float(SURGE_AT[s]) + WARN_S
-	return float(SURGE_AT[n - 1]) + WARN_S
+	var late := SURGE_AT.size() - RISES
+	var early := maxi(order.size() - late, 0)
+	var s := RISES + (k - early)
+	for r in RISES:
+		if k < (r + 1) * early / RISES:
+			s = r
+			break
+	return float(SURGE_AT[mini(s, SURGE_AT.size() - 1)]) + WARN_S
 
 
-## The mash at play time t: a step up (over RISE_S) after each surge's warning.
+## The mash at play time t: a step up (over RISE_S) after each of the first RISES surges' warning.
 static func level_at(t: float) -> float:
 	var l: float = LEVELS[0]
-	for i in SURGE_AT.size():
+	for i in RISES:
 		var k := (t - float(SURGE_AT[i]) - WARN_S) / RISE_S
 		if k > 0.0:
 			l = lerpf(float(LEVELS[i]), float(LEVELS[i + 1]), smoothstep(0.0, 1.0, minf(k, 1.0)))
@@ -812,7 +833,8 @@ func _push_rpc(pusher: int, hits: Dictionary) -> void:
 
 # --- The mash (host) -------------------------------------------------------------------------------
 
-## Host: who's in the mash (from the synced states), who climbed out, and who drowned.
+## Host: who's in the mash (from the synced states), the lives that costs, who climbed out, who
+## gets fished out and who drowned.
 func _host_mash() -> void:
 	var now := Time.get_ticks_msec()
 	var dt := 0 if _last_host_ms == 0 else now - _last_host_ms
@@ -820,27 +842,114 @@ func _host_mash() -> void:
 	for id in alive_ids():
 		var state: int = players[id].net_state
 		var inside := state == ArenaPlayer.SWIM or state == ArenaPlayer.CLIMB
+		if _fishing.has(id):  # still in the mash here until their own peer has moved them
+			if inside and now - int(_fishing[id]) < FISH_GRACE_MS:
+				continue
+			_fishing.erase(id)
 		if inside and not _under_ms.has(id):
 			var pushed: Array = _pushed_by.get(id, [])
 			var by: int = pushed[0] if not pushed.is_empty() and now < int(pushed[1]) else NOBODY
 			_under_ms[id] = 0
 			_dunked_by[id] = by
 			went_in.emit(id, by)
+			_lose_life(id, by)
 		elif inside:
 			if state == ArenaPlayer.SWIM:  # the clock stops while you climb
 				_under_ms[id] = int(_under_ms[id]) + dt
-			else:
-				_climbing[id] = true
 			if int(_under_ms[id]) >= int(DROWN_S * 1000.0):
-				kill(id, int(_dunked_by.get(id, NOBODY)), "drowned")
+				_lose_life(id, int(_dunked_by.get(id, NOBODY)))
+				if is_alive(id):
+					_fish_out(id)
 		elif _under_ms.has(id):
-			if _climbing.has(id) and not _climb_given.has(id):
-				_climb_given[id] = true
-				malort_event.emit(id, 1, "climbed back out", true)
 			_under_ms.erase(id)
 			_dunked_by.erase(id)
-			_climbing.erase(id)
 			climbed_out.emit(id)
+
+
+## Host: one life gone; the last one drowns them (the kill is `by`'s).
+func _lose_life(id: int, by: int) -> void:
+	var left := int(lives.get(id, LIVES)) - 1
+	_lives_rpc.rpc(id, left)
+	if left <= 0:
+		kill(id, by, "drowned")
+
+
+## Host: out of time in the mash: onto the nearest float that isn't going under (or the hub).
+func _fish_out(id: int) -> void:
+	_under_ms.erase(id)
+	_dunked_by.erase(id)
+	_pushed_by.erase(id)
+	_fishing[id] = Time.get_ticks_msec()
+	var t := play_time()
+	var riders := _riders()
+	var at: Vector3 = players[id].net_position
+	var best := -1
+	var best_d := INF
+	for i in casks.size():
+		var logs := _logged_at(i)
+		if _gone.has(i) or _sunk_at.has(i) or (logs >= 0.0 and t > logs - 1.0) or riders[i].size() >= CROWD - 1:
+			continue
+		var d := Vector2(casks[i].position.x - at.x, casks[i].position.z - at.z).length()
+		if d < best_d:
+			best_d = d
+			best = i
+	fished_out.emit(id)
+	_fished_rpc.rpc(id, best)
+
+
+@rpc("authority", "call_local", "reliable")
+func _lives_rpc(id: int, left: int) -> void:
+	lives[id] = left
+	_show_lives(id)
+
+
+## Every peer: the foreman fishes them out onto float i (-1: the hub). Their own peer moves them.
+@rpc("authority", "call_local", "reliable")
+func _fished_rpc(id: int, i: int) -> void:
+	var p: Node3D = players.get(id)
+	if p == null or not p.alive:
+		return
+	_in_since.erase(id)
+	p.set_status("")
+	sfx(SND_SPLASH, p, 0.0, 1.25)
+	props.smoke_puff(p, 8, MASH)
+	if p.is_multiplayer_authority():
+		var node: Node3D = casks[i] if i >= 0 else _hub
+		p.put_at(node.position + Vector3(0, 0.1, 0))
+
+
+## Every peer: a pip over each player's head per life (their suit colour; dark once lost).
+func _show_lives(id: int) -> void:
+	var p: Node3D = players.get(id)
+	if p == null:
+		return
+	if not _pips.has(id):
+		var row: Array = []
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.13
+		sphere.height = 0.26
+		for k in LIVES:
+			var pip := MeshInstance3D.new()
+			pip.mesh = sphere
+			pip.position = Vector3((k - (LIVES - 1) / 2.0) * 0.34, 2.8, 0)
+			p.add_child(pip)
+			row.append(pip)
+		_pips[id] = row
+	var presence = PlayerManager.player_presences.get(id)
+	var full := suit_color(presence) if presence != null else Color.WHITE
+	var left := int(lives.get(id, LIVES))
+	for k in LIVES:
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.no_depth_test = true
+		m.render_priority = 10
+		if k < left:
+			m.albedo_color = full
+		else:
+			m.albedo_color = Color(0.25, 0.22, 0.2, 0.55)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_pips[id][k].material_override = m
+		_pips[id][k].scale = Vector3.ONE if k < left else Vector3.ONE * 0.6
 
 
 ## Host: CROWD or more on one cask for CROWD_MS sinks it under them.
@@ -867,9 +976,9 @@ func _sink_rpc(i: int, _t: float) -> void:
 
 
 func on_killed(id: int, killer_id: int, _cause: String) -> void:
-	malort_event.emit(id, 2, "drowned in the mash", false)
+	malort_event.emit(id, 2, "out of lives", false)
 	if killer_id != NOBODY and killer_id != id:
-		malort_event.emit(killer_id, 1, "drowned someone", true)
+		malort_event.emit(killer_id, 1, "knocked someone out", true)
 
 
 func on_survivor(id: int) -> void:
@@ -882,6 +991,8 @@ func on_death_shown(id: int, _cause: String) -> void:
 	if p == null:
 		return
 	p.set_status("")
+	for pip in _pips.get(id, []):
+		pip.visible = false
 	sfx(SND_SPLASH, p, 4.0, 0.6)
 	props.smoke_puff(p, 14, MASH)
 	var down := create_tween()

@@ -17,15 +17,17 @@ extends Node
 ## ALICE, who braces in time (he bounces back), then again while she braces too early and mashes it
 ## (the cooldown eats the mash): she goes flying.
 ## Then two rounds of Mash Tun. Round 1, a drill: ALICE hops; then BOB is put on her cask in front of
-## her and she shoves him into the mash; he swims back and climbs out; she shoves him in again and he
-## stays put and drowns (her kill, 2-0). Round 2: ALICE is put on the first float to waterlog and
-## everyone else on ones that stay; nobody moves, so she drowns with nobody credited.
+## her and she shoves him into the mash (a life); he swims back and climbs out; she shoves him in
+## again (another) and he stays put till his time runs out (his last: her kill, 2-0). Round 2: ALICE
+## is put on the first float to waterlog and everyone else on ones that stay. She goes in with it,
+## waits to be fished out, then walks off into the mash till she's out of lives; BOB wins.
 ## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
 ## (user://malort_shot_*.png) so the scenes can be checked by eye.
 ##
 ## --malort-players=4: a full lobby, for screenshots (crowding, framing). CARL plays like ALICE and
 ## DANA like BOB (in Bootlegging round 1); Firewater is one round, cut short by sudden death. Only
-## the flow is checked. In Mash Tun round 1 ALICE, BOB and CARL crowd onto one cask, which sinks.
+## the flow is checked. In Mash Tun round 1 ALICE, BOB and CARL crowd onto one float, which sinks,
+## then walk off into the mash till they're out of lives; in round 2 all but DANA do. DANA wins both.
 
 const TIMEOUT_MS: int = 10 * 60 * 1000
 const FOUR: Dictionary = {-1: "ALICE", 0: "BOB", 1: "CARL", 2: "DANA"}
@@ -152,8 +154,10 @@ func _on_minigame_ready(mg: Node) -> void:
 				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1]))
 	if mg.has_signal("went_in"):  # Mash Tun
 		mg.went_in.connect(func(id: int, by: int) -> void:
-			_mash_seen.append({"round": mg.round_number, "what": "in", "who": PLAYERS.get(id, id), "by": PLAYERS.get(by, ""),
-				"ms": Time.get_ticks_msec()})
+			var entry := {"round": mg.round_number, "what": "in", "who": PLAYERS.get(id, id), "by": PLAYERS.get(by, ""),
+				"ms": Time.get_ticks_msec()}
+			_mash_seen.append(entry)
+			(func() -> void: entry["lives"] = int(mg.lives.get(id, -1))).call_deferred()  # after the life it cost
 			_note("MashTun round %d: %s went in (shoved by %s)" % [mg.round_number, PLAYERS.get(id, id), PLAYERS.get(by, "nobody")])
 			var ins := _mash_seen.filter(func(m): return m.round == mg.round_number and m.what == "in").size()
 			if ins == 1:
@@ -163,6 +167,12 @@ func _on_minigame_ready(mg: Node) -> void:
 		mg.climbed_out.connect(func(id: int) -> void:
 			_mash_seen.append({"round": mg.round_number, "what": "out", "who": PLAYERS.get(id, id), "by": "", "ms": Time.get_ticks_msec()})
 			_note("MashTun round %d: %s climbed out" % [mg.round_number, PLAYERS.get(id, id)]))
+		mg.fished_out.connect(func(id: int) -> void:
+			_mash_seen.append({"round": mg.round_number, "what": "fished", "who": PLAYERS.get(id, id), "by": "", "ms": Time.get_ticks_msec()})
+			_note("MashTun round %d: %s fished out (%d lives)" % [mg.round_number, PLAYERS.get(id, id), int(mg.lives.get(id, -1))])
+			if not _mash.has("fished_shot"):
+				_mash["fished_shot"] = true
+				_screenshot("MashTun_r%d_fished" % mg.round_number, 0.6))
 		mg.surged.connect(func(index: int) -> void:
 			_note("MashTun round %d: surge %d (level %.2f)" % [mg.round_number, index + 1, mg.level])
 			if index == 0:
@@ -497,16 +507,23 @@ func _drive_mash(mg: Node, t: float) -> void:
 	if _mash.get("round", 0) != mg.round_number:
 		_mash = {"round": mg.round_number, "step": 0, "r1_level_after": _mash.get("r1_level_after", -1.0),
 			"hop_air": _mash.get("hop_air", false), "hop_landed": _mash.get("hop_landed", false)}
+	var ids: Array = mg.player_ids.duplicate()
+	ids.sort()
+	var keeper: int = ids.back()  # BOB, or DANA in a full lobby: never walks off
+	var went_in := func(id: int) -> bool:
+		return _mash_seen.any(func(m): return m.round == mg.round_number and m.what == "in" and m.who == PLAYERS.get(id, id))
 	if mg.round_number != 1:
 		if t > 0.5 and not _mash.has("placed"):  # ALICE on the first to waterlog, the rest on keepers
 			_mash["placed"] = true
 			var logged: Array = mg.params.logged
 			var keep: Array = range(mg.casks.size()).filter(func(i): return not i in logged)
-			var ids: Array = mg.player_ids.duplicate()
-			ids.sort()
 			for k in ids.size():
 				var c: int = logged[0] if ids[k] == -1 else keep[k % keep.size()]
 				_put(mg, ids[k], mg.casks[c].position + Vector3.UP * 0.05, 0.0)
+		if _mash.has("placed"):  # ALICE once the mash has had her; everyone else but the keeper at once
+			for id in ids:
+				if id != keeper and (id != -1 or went_in.call(id)):
+					_walk_off(mg, id)
 		return
 	if _four:
 		if t > 1.0 and not _mash.has("crowded"):  # three on ALICE's cask: it goes under them
@@ -517,6 +534,9 @@ func _drive_mash(mg: Node, t: float) -> void:
 					var a := TAU * k / 3.0
 					_put(mg, [-1, 0, 1][k], mg.casks[c].position + Vector3(sin(a) * 0.3, 0.05, cos(a) * 0.3), a)
 				_screenshot("MashTun_r1_crowd", 0.5)
+		for id in [-1, 0, 1]:  # then they walk off till they're out of lives
+			if went_in.call(id):
+				_walk_off(mg, id)
 		return
 	var alice: Node3D = mg.players[-1]
 	var bob: Node3D = mg.players[0]
@@ -570,6 +590,20 @@ func _drive_mash(mg: Node, t: float) -> void:
 				mg.debug_inputs[0] = {"move": Vector2(to.x, to.z).normalized()}
 		_:  # BOB stays in and drowns
 			pass
+
+
+## Mash Tun drill: a player on their feet walks out toward the wall and into the mash (along the
+## ring instead near a wall ledge, which would stop them); in the mash they wait to be fished out.
+func _walk_off(mg: Node, id: int) -> void:
+	var p: Node3D = mg.players.get(id)
+	if p == null or not p.alive or p.net_state != 0:
+		return
+	var out := Vector2(p.position.x, p.position.z).normalized()
+	var angle := atan2(out.x, out.y)
+	for l in mg.LEDGES:
+		if absf(angle_difference(angle, deg_to_rad(float(l[0])))) < deg_to_rad(40.0):
+			out = Vector2(out.y, -out.x)
+	mg.debug_inputs[id] = {"move": out}
 
 
 ## Mash Tun drill: put a player at `at`, facing `facing` (radians).
@@ -807,10 +841,18 @@ func _finish(outcome: String) -> void:
 			and mash_points[0].points.get(0, -1) == 0,
 		"mash_surge_raises_mash": float(_mash.get("r2_level_after", -1.0)) >= 0.5,
 		"mash_waterlogged_no_credit": not mash_in.call(2).is_empty() and mash_in.call(2).all(func(m): return m.by == ""),
-		"mash_drink_events": _event_count("MashTun", "BOB", "drowned in the mash", false) >= 1 \
-			and _event_count("MashTun", "ALICE", "drowned someone", true) == 1 \
-			and _event_count("MashTun", "BOB", "drowned someone", true) == 0 \
-			and _event_count("MashTun", "BOB", "climbed back out", true) == 1 \
+		# Lives: each time in costs one, and so does running out of time (then fished out). BOB:
+		# in (2 left), climbs out, in (1), time runs out (out). ALICE in round 2: waterlogged (2),
+		# time runs out (1, fished out), walks off (out); BOB wins.
+		"mash_lives_count_down": mash_in.call(1).map(func(m): return m.get("lives", -1)) == [2, 1] \
+			and mash_in.call(2).map(func(m): return [m.who, m.get("lives", -1)]) == [["ALICE", 2], ["ALICE", 0]],
+		"mash_fished_out": _mash_seen.filter(func(m): return m.what == "fished").map(func(m): return [m.round, m.who]) == [[2, "ALICE"]],
+		"mash_lives_r2_winner": mash_points.size() == ROUNDS and mash_points[1].points.get(0, 0) == 1 \
+			and mash_points[1].points.get(-1, -1) == 0,
+		"mash_drink_events": _event_count("MashTun", "BOB", "out of lives", false) == 1 \
+			and _event_count("MashTun", "ALICE", "out of lives", false) == 1 \
+			and _event_count("MashTun", "ALICE", "knocked someone out", true) == 1 \
+			and _event_count("MashTun", "BOB", "knocked someone out", true) == 0 \
 			and _events.filter(func(e): return e.game == "MashTun" and e.reason == "last one standing").size() == ROUNDS,
 	}
 	if _four:  # a full lobby: only the flow
@@ -824,14 +866,14 @@ func _finish(outcome: String) -> void:
 			"bootleg_reckless_shot_r1": _bootleg_shot.filter(func(s): return s.round == 1).map(func(s): return s.who) in [["BOB", "DANA"], ["DANA", "BOB"]],
 			"bootleg_careful_escaped_r1": _bootleg_out.filter(func(s): return s.round == 1).size() == 2,
 			"bootleg_bob_shoved_r2": _bootleg_shot.any(func(s): return s.round == 2 and s.who == "BOB"),
-			# Mash Tun: the crowded cask takes all three under at once, with nobody credited, and floats
-			# them back up (no flicker in and out, and floating up isn't climbing out).
+			# Mash Tun: the crowded float takes all three under at once, with nobody credited (no
+			# flicker in and out: one life each). Then they walk off till they're out; DANA wins both.
 			"mash_crowd_sinks": mash_in.call(1).size() >= 3 and mash_in.call(1).slice(0, 3).map(func(m): return m.who).all(
 				func(w): return w in ["ALICE", "BOB", "CARL"]) and mash_in.call(1).slice(0, 3).all(func(m): return m.by == "") \
 				and int(mash_in.call(1)[2].ms) - int(mash_in.call(1)[0].ms) < 1500 \
-				and not _events.any(func(e): return e.game == "MashTun" and e.reason == "climbed back out"),
-			"mash_one_winner_a_round": mash_points.size() == ROUNDS and _events.filter(
-				func(e): return e.game == "MashTun" and e.reason == "last one standing").size() >= ROUNDS,
+				and mash_in.call(1).slice(0, 3).all(func(m): return m.get("lives", -1) == 2),
+			"mash_dana_wins_each_round": mash_points.size() == ROUNDS and mash_points.all(func(p): return p.points.get(2, 0) == 1) \
+				and _events.filter(func(e): return e.game == "MashTun" and e.reason == "last one standing").size() == ROUNDS,
 		}
 	var passed := outcome == "completed" and not checks.values().has(false)
 	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,

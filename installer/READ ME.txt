@@ -1,5 +1,5 @@
 MALORT PARTY {VERSION}
-A drinking-game mod for Machine Party, with three new minigames.
+A drinking-game mod for Machine Party, with new minigames of its own.
 Drink responsibly.
 
 
