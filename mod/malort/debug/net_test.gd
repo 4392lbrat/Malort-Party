@@ -19,7 +19,7 @@ extends Node
 ##              (whose own peer must apply the knockback); the guest fetches an item and throws it at
 ##              the host until it hits. Each peer must see the other move and the throw.
 ##   roulette   one round of Shot Roulette, each peer playing the shuffle from the host's params: the
-##              guest follows the Malort and dies of it, the host dodges it and locks in first. Each
+##              host follows the water and locks in first, the guest picks a Malort and dies of it. Each
 ##              peer must see the other's pick move, the guest's death, and only its own view.
 ##   bootlegging one round of the stop-and-go run: the host steps up behind the guest and shoves it
 ##              while the fed's back is turned (the guest's own peer applies the knockback). At the first
@@ -188,10 +188,11 @@ func _on_minigame_ready(mg: Node) -> void:
 		)
 	if mg.has_signal("item_thrown"):  # every peer runs the throw
 		mg.item_thrown.connect(func(_kind: String, _by: int) -> void: _facts["saw_throw"] = true)
-	if mg.has_signal("malort_downed"):  # every peer plays the reveal
-		mg.malort_downed.connect(func(id: int) -> void:
-			_facts["downed:%d" % id] = true
-			_note("ShotRoulette: %d downed the Malort" % id))
+	if mg.has_signal("drank"):  # every peer plays the reveal
+		mg.drank.connect(func(id: int, malort: bool) -> void:
+			if malort:
+				_facts["downed:%d" % id] = true
+			_note("ShotRoulette: %d downed the %s" % [id, "Malort" if malort else "water"]))
 	if mg.has_signal("shot_by_fed"):  # every peer plays the shot, the escape and the phases
 		mg.shot_by_fed.connect(func(id: int) -> void:
 			_facts["fed_shot:%d" % id] = true
@@ -384,7 +385,7 @@ func _drive(mg: Node) -> void:
 			mg.debug_inputs[me] = t > 0.3  # hold until it overflows
 		elif t > 0.5:
 			var stop_at: float = mg.params.target - mg.params.drip
-			mg.debug_inputs[me] = mg._level.get(me, 0.0) < stop_at - 0.004
+			mg.debug_inputs[me] = mg._level.get(me, 0.0) < stop_at - 0.03
 	elif mg.name == "SlideTheGlass":
 		if scenario == "basic" and mg.throw_number == 1:
 			mg.debug_inputs[me] = false  # nobody slides: all tied, so they slide again
@@ -395,14 +396,14 @@ func _drive(mg: Node) -> void:
 			mg.debug_inputs[me] = mg._power.get(me, 0.0) < want - 0.04  # power only climbs
 
 
-## Shot Roulette, from this peer's own copy of the shuffle: the guest follows the Malort, the host
-## goes for the cup after it and locks in first. A pick that starts on its target takes a detour
+## Shot Roulette, from this peer's own copy of the shuffle: the host follows the water and locks in
+## first, the guest goes for the cup after it (a Malort). A pick that starts on its target takes a detour
 ## first, so the other peer always sees it move.
 func _drive_roulette(mg: Node, me: int) -> void:
 	if not mg.picking():
 		return
 	var n: int = mg.params.cups
-	var target: int = mg.malort_slot() if role == "join" else (mg.malort_slot() + 1) % n
+	var target: int = mg.safe_slot() if role == "host" else (mg.safe_slot() + 1) % n
 	if not _facts.has("pick_ms"):
 		_facts["pick_ms"] = Time.get_ticks_msec()
 		mg.debug_cursor[me] = target if target != mg._cursor.get(me) else (target + 1) % n

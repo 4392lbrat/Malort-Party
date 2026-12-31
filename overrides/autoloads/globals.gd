@@ -253,7 +253,7 @@ const MinigameTaglines: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.SteadyPour: "KNOW WHEN TO STOP",  # MALORT
 	MinigameIdentifier.SlideTheGlass: "NOT ONE DROP ON THE FLOOR",  # MALORT
 	MinigameIdentifier.Firewater: "STAY DRY",  # MALORT
-	MinigameIdentifier.ShotRoulette: "FOLLOW THE MALORT",  # MALORT
+	MinigameIdentifier.ShotRoulette: "FOLLOW THE WATER",  # MALORT
 	MinigameIdentifier.Bootlegging: "FREEZE IN THE LIGHT",  # MALORT
 	MinigameIdentifier.MashTun: "STAY OUT OF THE MASH",  # MALORT
 }

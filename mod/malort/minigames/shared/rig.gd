@@ -4,6 +4,8 @@ extends Node
 ##   set_base()   the loop to play when nothing else is (idle, running)
 ##   action()     a one-shot borrowed from the game's other minigames (flinch, death)
 ##   reach()      put a hand on something (two-bone IK with a hinged elbow: arm_ik.gd)
+##   palm(), follow()  where a hand or bone really is (IK and nudges included): carry things in the
+##                palm, so they stay in the hand even when the target is out of reach
 ##   throw(), shove_windup(), shove(), brace(), cheer(), facepalm(), hands_up(), shake_head(),
 ##   lean(): moves built from the above
 ##   nudge() / pose()  extra bone rotations on top, eased or set every frame
@@ -47,7 +49,8 @@ var _nudge_tweens: Dictionary = {}  # bone index -> Tween
 var _ik: Dictionary = {}  # side ("L"/"R") -> ArmIK
 var _ik_goal: Dictionary = {}  # side -> [Node3D or Vector3, in skeleton space?]
 var _ik_tweens: Dictionary = {}
-var _hands: Dictionary = {}  # side -> BoneAttachment3D
+var _ik_shift: Dictionary = {}  # side -> [from (skeleton space), start msec, seconds]: a placed hand moving on
+var _follows: Dictionary = {}  # bone name -> BoneAttachment3D
 var _reaction_token := 0
 
 
@@ -148,16 +151,37 @@ static func borrowed(anim_name: String) -> Animation:
 ## A node that follows a hand, for holding things. Children are scaled with the character: give
 ## them scale 1 / the model's scale to keep their size.
 func hand(side: String = "R") -> Node3D:
-	if not _hands.has(side):
+	return follow("hand." + side)
+
+
+## A node that follows a bone in its final pose (nudges and IK included), one frame behind. Make it
+## a frame before reading it.
+func follow(bone_name: String) -> Node3D:
+	if not _follows.has(bone_name):
 		var attach := BoneAttachment3D.new()
-		attach.bone_name = "hand." + side
+		attach.bone_name = bone_name
 		skeleton.add_child(attach)
-		_hands[side] = attach
-	return _hands[side]
+		_follows[bone_name] = attach
+	return _follows[bone_name]
 
 
-## Put a hand on target (a Node3D to follow, or a world point) over `seconds`. elbow: the way the
-## elbow points, in skeleton space (+X forward, +Y up, +Z the character's right).
+## Where a hand's palm really is (world space, one frame behind): carry things here so they stay in
+## the hand even when its goal is out of reach.
+func palm(side: String) -> Vector3:
+	return hand(side).global_transform * Vector3(0, ArmIK.PALM, 0)
+
+
+## How far a placed hand fell short of its goal (out of reach), in metres (0 while it isn't fully
+## placed or is still moving on): for tests.
+func miss(side: String) -> float:
+	if not _ik_goal.has(side) or _ik[side].influence < 0.99 or _ik_shift.has(side):
+		return 0.0
+	return _ik[side].short * skeleton.global_transform.basis.get_scale().x
+
+
+## Put a hand on target (a Node3D to follow, or a world point) over `seconds` (a hand already placed
+## moves on to it over that time, not in a jump). elbow: the way the elbow points, in skeleton space
+## (+X forward, +Y up, +Z the character's right).
 func reach(side: String, target, seconds: float = 0.15, elbow: Vector3 = Vector3.INF) -> void:
 	_reach(side, [target, false], seconds, elbow)
 
@@ -171,6 +195,8 @@ func release(side: String = "", seconds: float = 0.25) -> void:
 
 func _reach(side: String, goal: Array, seconds: float, elbow: Vector3) -> void:
 	var ik := _get_ik(side)
+	if ik.influence > 0.0 and _ik_goal.has(side):
+		_ik_shift[side] = [ik.target, Time.get_ticks_msec(), maxf(seconds, 0.01)]
 	ik.pole = ELBOWS[side] if elbow == Vector3.INF else elbow
 	_ik_goal[side] = goal
 	_update_target(side)
@@ -196,23 +222,33 @@ func _ik_weight(side: String, weight: float, seconds: float) -> void:
 	tween.tween_property(ik, "influence", weight, maxf(seconds, 0.01)).set_trans(Tween.TRANS_SINE)
 	_ik_tweens[side] = tween
 	if weight <= 0.0:
+		_ik_shift.erase(side)
 		tween.tween_callback(_ik_goal.erase.bind(side))
 
 
 ## Moves the IK target to the goal: a node, a world point, or a point in skeleton space.
 func _update_target(side: String) -> void:
 	var goal: Array = _ik_goal[side]
+	var to: Vector3
 	if goal[1]:
-		_ik[side].target = goal[0]
-		return
-	var world: Vector3
-	if goal[0] is Node3D:
-		if not is_instance_valid(goal[0]):
-			return
-		world = goal[0].global_position
+		to = goal[0]
 	else:
-		world = goal[0]
-	_ik[side].target = skeleton.global_transform.affine_inverse() * world
+		var world: Vector3
+		if goal[0] is Node3D:
+			if not is_instance_valid(goal[0]):
+				return
+			world = goal[0].global_position
+		else:
+			world = goal[0]
+		to = skeleton.global_transform.affine_inverse() * world
+	if _ik_shift.has(side):
+		var shift: Array = _ik_shift[side]
+		var k: float = (Time.get_ticks_msec() - int(shift[1])) / 1000.0 / float(shift[2])
+		if k >= 1.0:
+			_ik_shift.erase(side)
+		else:
+			to = (shift[0] as Vector3).lerp(to, k * k * (3.0 - 2.0 * k))
+	_ik[side].target = to
 
 
 func _process(_delta: float) -> void:

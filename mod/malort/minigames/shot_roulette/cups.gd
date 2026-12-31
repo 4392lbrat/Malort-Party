@@ -1,5 +1,5 @@
 extends RefCounted
-## Pure Shot Roulette logic (unit-tested in mod/tests/test_rules.gd): the shuffle, where the Malort
+## Pure Shot Roulette logic (unit-tested in mod/tests/test_rules.gd): the shuffle, where the water
 ## ends up, and the round's points. Cups are numbered by the slot they start in.
 
 const NO_PICK := -1  # a player who never picked a cup
@@ -40,9 +40,9 @@ static func track(start: int, cups: int, swaps: Array) -> int:
 	return slots_after(cups, swaps, swaps.size())[start]
 
 
-## 1 for every player who dodged the Malort, 0 for those who picked it or never picked.
-static func points(picks: Dictionary, malort_slot: int) -> Dictionary:
+## 1 for every player who found the water, 0 for everyone else (a Malort, or no pick at all).
+static func points(picks: Dictionary, safe_slot: int) -> Dictionary:
 	var p := {}
 	for id in picks:
-		p[id] = 0 if picks[id] == malort_slot or picks[id] == NO_PICK else 1
+		p[id] = 1 if picks[id] == safe_slot and safe_slot != NO_PICK else 0
 	return p

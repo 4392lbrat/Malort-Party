@@ -1,4 +1,4 @@
----
+﻿---
 name: verify-mod
 description: Deploy the Malort mod and run its checks (selftest, unit tests, minigame test, e2e, online net-test) in the right order, read the reports, and debug failures or flaky runs. Use after any change to mod/ or overrides/, or when a test fails.
 ---
@@ -21,7 +21,7 @@ Run from the repo root in the PowerShell tool. Run `.ps1` scripts with `& .\scri
    - Typical cause: `:=` inferring from a Variant ("Cannot infer the type"). Give the type explicitly.
    - One broken base script also fails every script that extends it, so fix the first error and rerun.
 3. **Unit tests** (no game): `& C:\Users\eshs2\workspace\malort_party\tools\godot-4.5.2\Godot_v4.5.2-stable_win64_console.exe --headless --path mod --script res://tests/test_rules.gd`. It must print `RESULT: PASS`.
-4. **Minigame test** (about 10 min): `--malort-minigame-test`.
+4. **Minigame test** (about 10-11 min): `--malort-minigame-test`.
    - Without `--headless` it also saves `$d\malort_shot_*.png`. Read the screenshots after visual changes.
    - Report: `$d\malort_minigame_test.json` (`outcome`, `passed`, `checks`, `log`).
    - After visual or layout changes, also run it with `--malort-players=4` (about 6 min; only the flow is checked) and read the screenshots for crowding.

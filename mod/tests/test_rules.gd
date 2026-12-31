@@ -220,5 +220,5 @@ func _test_cups() -> void:
 		var sorted := order.duplicate()
 		sorted.sort()
 		_check(sorted == range(cups), "every slot holds one cup (%d cups)" % cups)
-	var p := Cups.points({-1: 0, 0: 2, 1: Cups.NO_PICK}, 2)
-	_check(p[-1] == 1 and p[0] == 0 and p[1] == 0, "dodgers score 1; the Malort pick and no pick score 0")
+	var p := Cups.points({-1: 0, 0: 2, 1: Cups.NO_PICK, 2: 2}, 2)
+	_check(p[-1] == 0 and p[0] == 1 and p[1] == 0 and p[2] == 1, "the water scores 1 (shared too); a Malort or no pick scores 0")
