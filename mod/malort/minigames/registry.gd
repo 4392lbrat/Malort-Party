@@ -35,7 +35,7 @@ const MINIGAMES: Dictionary = {
 	},
 	"MashTun": {
 		"icon": "res://malort/minigames/mash_tun/icon.png",
-		"brief": "Down in the fermenting vat. The crew stands on casks, crates and rafts floating on the mash, and the foreman keeps opening the valves.\n\nHop from float to float and shove the others into the mash. Three on one float and it goes under.\nEvery surge the mash rises and a few floats sink for good.\nIn the mash? Hop next to anything floating to climb out. Three seconds and you drown, and it's a kill for whoever shoved you.\nLast one standing wins.",
+		"brief": "Down in the fermenting vat. The crew stands on casks, crates and rafts floating on the mash, and the foreman keeps opening the valves.\n\nHop from float to float and shove the others into the mash. Three on one float and it goes under.\nEvery surge the mash rises and a few floats sink for good.\nYou have three lives, and going into the mash costs one. Hop next to anything floating to climb out: take more than three seconds and that's another life gone.\nLose your last one and you drown, and it's a kill for whoever shoved you. Last one standing wins.",
 		"controls": [["MOVE", 6, 13], ["SHOVE", 0, 17], ["HOP / CLIMB OUT", 1, 16]],
 	},
 }

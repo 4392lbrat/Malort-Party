@@ -26,11 +26,13 @@ extends Node
 ##              the kill is the guest's. The guest only moves while the fed looks away, from its own copy
 ##              of the phases, grabs whiskey and reaches the truck. Each peer must see the other move,
 ##              the bounce, the shot and the escape.
-##   mash       one round of Mash Tun: the host steps onto the guest's cask and shoves it in (the
-##              guest's own peer applies the knockback); the guest swims back and climbs out, waits for
-##              the first surge, then does the same to the host, who stays in and drowns (the guest's
-##              kill, 2-0). Whenever the other player stands still on a cask, its synced position must
-##              be on one of this peer's own casks (they're moved from the clock, not sent).
+##   mash       one round of Mash Tun: the host steps onto the guest's float and shoves it in (the
+##              guest's own peer applies the knockback; a life); the guest swims back and climbs out,
+##              waits for the first surge, then does the same to the host (a life), who stays in till
+##              time runs out (another; fished out: the host's own peer moves it). The guest shoves it
+##              in again: out of lives (the guest's kill, 2-0). Both peers must see the lives drop.
+##              Whenever the other player stands still on a float, its synced position must be on
+##              one of this peer's own floats (they're moved from the clock, not sent).
 ## Each process writes user://malort_net_test_<role>[2].json; the launcher checks and compares them.
 ##
 ## `-- --malort-net-lobby` only opens the developer lobby, for hands-on play.
@@ -224,6 +226,9 @@ func _on_minigame_ready(mg: Node) -> void:
 			mg.climbed_out.connect(func(id: int) -> void:
 				_facts["out:%d" % id] = true
 				_note("MashTun: %d climbed out" % id))
+			mg.fished_out.connect(func(id: int) -> void:
+				_facts["fished:%d" % id] = true
+				_note("MashTun: %d fished out" % id))
 			mg.malort_event.connect(func(id: int, _units: int, reason: String, _give: bool) -> void:
 				_facts["event:%s:%d" % [reason, id]] = true)
 	if mg.has_signal("bartender_shot"):
@@ -530,6 +535,8 @@ func _drive_mash(mg: Node, me: int) -> void:
 	mg.debug_inputs[me] = {"move": Vector2.ZERO}
 	var other_id: int = mg.player_ids.filter(func(id): return id != me).front()
 	var other: Node3D = mg.players[other_id]
+	var seen := "min_lives:%d" % other_id  # as the host's _lives_rpc got here
+	_facts[seen] = mini(int(_facts.get(seen, 99)), int(mg.lives.get(other_id, 99)))
 	if other.alive and other.net_state == 0 and p.knock_velocity.length() < 0.1:
 		_facts["cask_samples"] = int(_facts.get("cask_samples", 0)) + 1
 		if mg._cask_under(other.position) >= 0:
@@ -567,10 +574,12 @@ func _drive_mash(mg: Node, me: int) -> void:
 	if _facts.has("was_in") and p.net_state == 0 and not _facts.has("climbed"):
 		_facts["climbed"] = t
 		_note("guest climbed out")
-	if _facts.has("climbed") and int(_facts.get("surges", 0)) >= 1 and not _facts.has("shove2") \
-			and t > float(_facts.climbed) + 1.0 and other.net_state == 0:
-		if _step_behind(mg, p, other):
-			_facts["shove2"] = t
+	if _facts.has("climbed") and int(_facts.get("surges", 0)) >= 1 and t > float(_facts.climbed) + 1.0 \
+			and t > float(_facts.get("last_shove", -10.0)) + 1.5 and other.alive and other.net_state == 0:
+		if _step_behind(mg, p, other):  # again whenever the host is back on its feet
+			if not _facts.has("shove2"):
+				_facts["shove2"] = t
+			_facts["last_shove"] = t
 			mg.debug_inputs[me]["action"] = true
 			_note("guest shoves the host")
 
@@ -804,10 +813,12 @@ func _checks() -> Dictionary:
 				c["host_in_by_guest"] = _facts.has("in:1:by:%d" % guest)
 				c["guest_won_2_0"] = mr.size() == 1 and int(mr[0].points.get(guest, -1)) == 2 \
 					and int(mr[0].points.get(1, -1)) == 0
-				c["drink_events"] = _facts.has("event:drowned someone:%d" % guest) \
-					and _facts.has("event:climbed back out:%d" % guest) and _facts.has("event:drowned in the mash:1")
+				c["drink_events"] = _facts.has("event:knocked someone out:%d" % guest) and _facts.has("event:out of lives:1")
+				c["host_fished_out"] = _facts.has("fished:1") and not _facts.has("fished:%d" % guest)
+				c["saw_guest_lose_one"] = int(_facts.get("min_lives:%d" % guest, 99)) == 2
 			else:
 				c["climbed_out"] = _facts.has("climbed")
+				c["saw_host_lose_two"] = int(_facts.get("min_lives:1", 99)) <= 1  # the last goes as the round ends
 		"firewater":
 			c["played"] = _states_seen.has("Firewater:Finish")
 			c["saw_other_player_move"] = float(_remote_peak.get("Firewater", 0.0)) > 2.0

@@ -220,6 +220,17 @@ func knock(v: Vector3) -> void:
 		velocity.y = maxf(velocity.y, KNOCK_POP)
 
 
+## Authority only: the arena puts this player down at `at`, out of any swim or climb.
+func put_at(at: Vector3) -> void:
+	position = at
+	net_position = at
+	velocity = Vector3.ZERO
+	knock_velocity = Vector3.ZERO
+	_climb_to = {}
+	if net_state == SWIM or net_state == CLIMB:
+		net_state = AIR
+
+
 ## Every peer, when the host says this player died.
 func die() -> void:
 	if not alive:
