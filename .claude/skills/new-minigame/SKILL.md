@@ -10,7 +10,7 @@ How the minigame framework works: docs/minigame-framework.md. Use `steady_pour` 
 ## 1. Register (every change marked `# MALORT`)
 
 - `overrides/autoloads/globals.gd`, six places, appended after the last Malort entry:
-  - `enum MinigameIdentifier`: the next id after `Bootlegging` (25).
+  - `enum MinigameIdentifier`: the next id after `MashTun` (26).
   - `CustomMinigamesWhitelist`.
   - `MinigamePaths`: `res://malort/minigames/<name>/<name>.tscn`.
   - `MinigameIconPaths`: `.../<name>/icon.png`.

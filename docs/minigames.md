@@ -30,6 +30,7 @@
 | `Firewater` | 23 | FIREWATER (Malort) | `res://malort/minigames/firewater/` | ✓ | |
 | `ShotRoulette` | 24 | SHOT ROULETTE (Malort) | `res://malort/minigames/shot_roulette/` | ✓ | |
 | `Bootlegging` | 25 | BOOTLEGGING (Malort) | `res://malort/minigames/bootlegging/` | ✓ | |
+| `MashTun` | 26 | MASH TUN (Malort) | `res://malort/minigames/mash_tun/` | ✓ | |
 
 The unreleased minigames ship with full code and scenes, so they can be studied or finished as mod content.
 

@@ -33,6 +33,11 @@ const MINIGAMES: Dictionary = {
 		"brief": "Run the whiskey up the alley to the getaway truck before dawn.\n\nWhile the fed on the tower has his back turned, sneak, and walk over bottles to grab them. Every bottle slows you down.\nWhen his searchlight comes on, FREEZE. Move and he shoots you dead.\nShove someone while the light is on and their death is yours. Watch for a shove coming and BRACE: it bounces off and the shover goes flying instead.\nEvery bottle you get onto the truck is a point. First there gets one more.",
 		"controls": [["SNEAK", 6, 13], ["SHOVE", 0, 17], ["BRACE", 1, 16]],
 	},
+	"MashTun": {
+		"icon": "res://malort/minigames/mash_tun/icon.png",
+		"brief": "Down in the fermenting vat. The crew stands on casks, crates and rafts floating on the mash, and the foreman keeps opening the valves.\n\nHop from float to float and shove the others into the mash. Three on one float and it goes under.\nEvery surge the mash rises and a few floats sink for good.\nIn the mash? Hop next to anything floating to climb out. Three seconds and you drown, and it's a kill for whoever shoved you.\nLast one standing wins.",
+		"controls": [["MOVE", 6, 13], ["SHOVE", 0, 17], ["HOP / CLIMB OUT", 1, 16]],
+	},
 }
 
 

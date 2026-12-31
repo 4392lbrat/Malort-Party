@@ -104,6 +104,7 @@ enum MinigameIdentifier{
 	Firewater,  # MALORT
 	ShotRoulette,  # MALORT
 	Bootlegging,  # MALORT
+	MashTun,  # MALORT
 }
 
 const CustomMinigamesWhitelist: Array[MinigameIdentifier] = [
@@ -127,6 +128,7 @@ const CustomMinigamesWhitelist: Array[MinigameIdentifier] = [
 	MinigameIdentifier.Firewater,  # MALORT
 	MinigameIdentifier.ShotRoulette,  # MALORT
 	MinigameIdentifier.Bootlegging,  # MALORT
+	MinigameIdentifier.MashTun,  # MALORT
 
 ]
 
@@ -156,6 +158,7 @@ const MinigamePaths: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.Firewater: "res://malort/minigames/firewater/firewater.tscn",  # MALORT
 	MinigameIdentifier.ShotRoulette: "res://malort/minigames/shot_roulette/shot_roulette.tscn",  # MALORT
 	MinigameIdentifier.Bootlegging: "res://malort/minigames/bootlegging/bootlegging.tscn",  # MALORT
+	MinigameIdentifier.MashTun: "res://malort/minigames/mash_tun/mash_tun.tscn",  # MALORT
 }
 
 const MinigameIconPaths: Dictionary[MinigameIdentifier, String] = {
@@ -184,6 +187,7 @@ const MinigameIconPaths: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.Firewater: "res://malort/minigames/firewater/icon.png",  # MALORT
 	MinigameIdentifier.ShotRoulette: "res://malort/minigames/shot_roulette/icon.png",  # MALORT
 	MinigameIdentifier.Bootlegging: "res://malort/minigames/bootlegging/icon.png",  # MALORT
+	MinigameIdentifier.MashTun: "res://malort/minigames/mash_tun/icon.png",  # MALORT
 	MinigameIdentifier.EMPTY: "res://minigames/intermission_new/minigame_icons/placeholder_icons/minigame icon_placeholder11.png", 
 }
 
@@ -221,6 +225,7 @@ const MinigameReadableNames: Dictionary[MinigameIdentifier, StringName] = {
 	MinigameIdentifier.Firewater: "FIREWATER",  # MALORT
 	MinigameIdentifier.ShotRoulette: "SHOT ROULETTE",  # MALORT
 	MinigameIdentifier.Bootlegging: "BOOTLEGGING",  # MALORT
+	MinigameIdentifier.MashTun: "MASH TUN",  # MALORT
 	MinigameIdentifier.EMPTY: "N/A", 
 }
 
@@ -250,6 +255,7 @@ const MinigameTaglines: Dictionary[MinigameIdentifier, String] = {
 	MinigameIdentifier.Firewater: "STAY DRY",  # MALORT
 	MinigameIdentifier.ShotRoulette: "FOLLOW THE MALORT",  # MALORT
 	MinigameIdentifier.Bootlegging: "FREEZE IN THE LIGHT",  # MALORT
+	MinigameIdentifier.MashTun: "STAY OUT OF THE MASH",  # MALORT
 }
 
 enum CustomizationCharacterSlot{
