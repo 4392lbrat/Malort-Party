@@ -13,6 +13,7 @@ func _init() -> void:
 	_firewater().save_png("res://malort/minigames/firewater/icon.png")
 	_shot_roulette().save_png("res://malort/minigames/shot_roulette/icon.png")
 	_bootlegging().save_png("res://malort/minigames/bootlegging/icon.png")
+	_mash_tun().save_png("res://malort/minigames/mash_tun/icon.png")
 	print("icons written")
 	quit()
 
@@ -123,3 +124,38 @@ func _bootlegging() -> Image:
 		img.fill_rect(r, INK)
 	img.fill_rect(Rect2i(52, 164, 56, 40), clear)  # label (cut out)
 	return img
+
+
+## A cask floating in the mash: a barrel (hoops cut out) riding on waves, bubbles above.
+func _mash_tun() -> Image:
+	var img := _new()
+	var clear := Color(0, 0, 0, 0)
+	for x in SIZE:  # the mash: a wavy surface, solid below
+		var top := 176.0 + 9.0 * sin(x / 18.0)
+		for y in range(int(top), SIZE - 8):
+			img.set_pixel(x, y, INK)
+	var cask := Rect2i(70, 74, 116, 118)
+	for y in range(cask.position.y - 10, cask.end.y + 10):  # a gap round the cask so it stands out
+		for x in range(cask.position.x - 10, cask.end.x + 10):
+			if _in_cask(x, y, cask, 10):
+				img.set_pixel(x, y, clear)
+	for y in range(cask.position.y, cask.end.y):
+		for x in range(cask.position.x, cask.end.x):
+			if _in_cask(x, y, cask, 0):
+				img.set_pixel(x, y, INK)
+	for hy in [cask.position.y + 22, cask.end.y - 26]:  # hoops (cut out)
+		img.fill_rect(Rect2i(cask.position.x - 6, hy, cask.size.x + 12, 8), clear)
+	for b in [Vector3(56, 60, 12), Vector3(196, 44, 9), Vector3(214, 92, 6), Vector3(34, 118, 7)]:  # bubbles
+		for y in range(-int(b.z), int(b.z) + 1):
+			for x in range(-int(b.z), int(b.z) + 1):
+				var d := Vector2(x, y).length()
+				if d <= b.z and d >= b.z - 3.5:
+					img.set_pixel(int(b.x) + x, int(b.y) + y, INK)
+	return img
+
+
+## Inside a barrel shape that bulges at the middle (grown by `grow`).
+func _in_cask(x: int, y: int, r: Rect2i, grow: int) -> bool:
+	var k := (y - r.position.y) / float(r.size.y)  # 0 top .. 1 bottom
+	var half := r.size.x / 2.0 * (0.84 + 0.16 * sin(PI * clampf(k, 0.0, 1.0))) + grow
+	return absf(x - (r.position.x + r.size.x / 2.0)) <= half

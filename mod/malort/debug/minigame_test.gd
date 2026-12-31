@@ -16,12 +16,16 @@ extends Node
 ## into the searchlight (shot, and the kill is hers). Round 2 opens with a brace drill: BOB shoves
 ## ALICE, who braces in time (he bounces back), then again while she braces too early and mashes it
 ## (the cooldown eats the mash): she goes flying.
+## Then two rounds of Mash Tun. Round 1, a drill: ALICE hops; then BOB is put on her cask in front of
+## her and she shoves him into the mash; he swims back and climbs out; she shoves him in again and he
+## stays put and drowns (her kill, 2-0). Round 2: ALICE is put on the first float to waterlog and
+## everyone else on ones that stay; nobody moves, so she drowns with nobody credited.
 ## Writes user://malort_minigame_test.json. Without --headless it also saves screenshots
 ## (user://malort_shot_*.png) so the scenes can be checked by eye.
 ##
 ## --malort-players=4: a full lobby, for screenshots (crowding, framing). CARL plays like ALICE and
 ## DANA like BOB (in Bootlegging round 1); Firewater is one round, cut short by sudden death. Only
-## the flow is checked.
+## the flow is checked. In Mash Tun round 1 ALICE, BOB and CARL crowd onto one cask, which sinks.
 
 const TIMEOUT_MS: int = 10 * 60 * 1000
 const FOUR: Dictionary = {-1: "ALICE", 0: "BOB", 1: "CARL", 2: "DANA"}
@@ -63,6 +67,8 @@ var _bootleg: Dictionary = {}  # Bootlegging: what the harness saw this round
 var _bootleg_shot: Array = []  # Bootlegging: {round, who} for everyone the fed shot
 var _bootleg_out: Array = []  # Bootlegging: {round, who, points} for everyone who reached the truck
 var _drill: Dictionary = {}  # Bootlegging round 2: the brace drill (see the header)
+var _mash: Dictionary = {}  # Mash Tun: the drill's steps and what was seen (see the header)
+var _mash_seen: Array = []  # Mash Tun: {round, what ("in"/"out"), who, by, ms}
 
 
 func _ready() -> void:
@@ -97,6 +103,7 @@ func _start_session() -> void:
 	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Firewater"], 1 if _four else 3))
 	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["ShotRoulette"], ROUNDS))
 	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["Bootlegging"], ROUNDS))
+	playlist.append(MinigameListResource.create(Globals.MinigameIdentifier["MashTun"], ROUNDS))
 	for arg in OS.get_cmdline_user_args():  # dev: --malort-only=ShotRoulette,... (other games' checks fail)
 		if arg.begins_with("--malort-only="):
 			var keep: PackedStringArray = arg.trim_prefix("--malort-only=").split(",")
@@ -143,6 +150,26 @@ func _on_minigame_ready(mg: Node) -> void:
 		mg.player_scores_finalized.connect(func(_points: Dictionary) -> void:  # the reveal
 			for shot in [["reveal", 0.5], ["slide", 1.3], ["sip", 2.2], ["gag", 3.0]]:
 				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1]))
+	if mg.has_signal("went_in"):  # Mash Tun
+		mg.went_in.connect(func(id: int, by: int) -> void:
+			_mash_seen.append({"round": mg.round_number, "what": "in", "who": PLAYERS.get(id, id), "by": PLAYERS.get(by, ""),
+				"ms": Time.get_ticks_msec()})
+			_note("MashTun round %d: %s went in (shoved by %s)" % [mg.round_number, PLAYERS.get(id, id), PLAYERS.get(by, "nobody")])
+			var ins := _mash_seen.filter(func(m): return m.round == mg.round_number and m.what == "in").size()
+			if ins == 1:
+				_screenshot("MashTun_r%d_in" % mg.round_number, 0.5)
+			elif ins == 2 and mg.round_number == 1 and not _four:
+				_screenshot("MashTun_r1_drowning", 2.4))
+		mg.climbed_out.connect(func(id: int) -> void:
+			_mash_seen.append({"round": mg.round_number, "what": "out", "who": PLAYERS.get(id, id), "by": "", "ms": Time.get_ticks_msec()})
+			_note("MashTun round %d: %s climbed out" % [mg.round_number, PLAYERS.get(id, id)]))
+		mg.surged.connect(func(index: int) -> void:
+			_note("MashTun round %d: surge %d (level %.2f)" % [mg.round_number, index + 1, mg.level])
+			if index == 0:
+				_screenshot("MashTun_r%d_surge" % mg.round_number, mg.WARN_S + 1.0)
+				get_tree().create_timer(mg.WARN_S + mg.RISE_S + 0.3).timeout.connect(func() -> void:
+					if is_instance_valid(mg):
+						_mash["r%d_level_after" % mg.round_number] = mg.level))
 	if mg.has_signal("bartender_shot"):
 		mg.bartender_shot.connect(func(id: int) -> void:
 			_shots_fired.append({"game": String(mg.name), "round": mg.round_number, "who": PLAYERS.get(id, id)})
@@ -294,6 +321,8 @@ func _drive(mg: Node) -> void:
 				mg.debug_inputs[id] = mg._power.get(id, 0.0) < want - 0.04
 	elif mg.name == "Bootlegging":
 		_drive_bootleg(mg)
+	elif mg.name == "MashTun":
+		_drive_mash(mg, t)
 	elif mg.name == "ShotRoulette":
 		_drive_roulette(mg)
 	elif mg.name == "Firewater" and mg.round_number == 3:
@@ -461,6 +490,98 @@ func _bootleg_heading(mg: Node, p: Node3D) -> Vector2:
 	return to.normalized() if to.length() > 0.05 else Vector2.ZERO
 
 
+## Mash Tun (see the header). Everyone stands still unless the drill moves them.
+func _drive_mash(mg: Node, t: float) -> void:
+	for id in PLAYERS:
+		mg.debug_inputs[id] = {"move": Vector2.ZERO}
+	if _mash.get("round", 0) != mg.round_number:
+		_mash = {"round": mg.round_number, "step": 0, "r1_level_after": _mash.get("r1_level_after", -1.0),
+			"hop_air": _mash.get("hop_air", false), "hop_landed": _mash.get("hop_landed", false)}
+	if mg.round_number != 1:
+		if t > 0.5 and not _mash.has("placed"):  # ALICE on the first to waterlog, the rest on keepers
+			_mash["placed"] = true
+			var logged: Array = mg.params.logged
+			var keep: Array = range(mg.casks.size()).filter(func(i): return not i in logged)
+			var ids: Array = mg.player_ids.duplicate()
+			ids.sort()
+			for k in ids.size():
+				var c: int = logged[0] if ids[k] == -1 else keep[k % keep.size()]
+				_put(mg, ids[k], mg.casks[c].position + Vector3.UP * 0.05, 0.0)
+		return
+	if _four:
+		if t > 1.0 and not _mash.has("crowded"):  # three on ALICE's cask: it goes under them
+			_mash["crowded"] = true
+			var c: int = mg._cask_under(mg.players[-1].position)
+			if c >= 0:
+				for k in 3:
+					var a := TAU * k / 3.0
+					_put(mg, [-1, 0, 1][k], mg.casks[c].position + Vector3(sin(a) * 0.3, 0.05, cos(a) * 0.3), a)
+				_screenshot("MashTun_r1_crowd", 0.5)
+		return
+	var alice: Node3D = mg.players[-1]
+	var bob: Node3D = mg.players[0]
+	if alice.net_state == 1:  # AIR
+		_mash["hop_air"] = true
+	elif _mash.hop_air and alice.net_state == 0 and mg._cask_under(alice.position) >= 0:
+		_mash["hop_landed"] = true
+	var now := Time.get_ticks_msec()
+	match int(_mash.step):
+		0:  # ALICE hops on the spot (held a moment: the hop is read on physics frames)
+			if t > 0.4:
+				mg.debug_inputs[-1] = {"move": Vector2.ZERO, "hop": t < 0.55}
+				if t >= 0.55:
+					_mash["step"] = 1
+		1, 4:  # once she's down: BOB in front of her on her cask, both facing out from the middle
+			if t > 1.6 and alice.net_state == 0 and now - int(_mash.get("step_ms", 0)) > 800:
+				var c: int = mg._cask_under(alice.position)
+				if c < 0:
+					c = mg._cask_under(bob.position)
+				if c >= 0:
+					var top: Vector3 = mg.casks[c].position
+					var out := Vector3(top.x, 0, top.z).normalized()
+					var facing := atan2(out.x, out.z)
+					_put(mg, -1, top - out * 0.25 + Vector3.UP * 0.05, facing)
+					_put(mg, 0, top + out * 0.3 + Vector3.UP * 0.05, facing)
+					_mash["cask"] = c
+					_mash["step"] = int(_mash.step) + 1
+					_mash["step_ms"] = now
+					if int(_mash.step) == 2:
+						_screenshot("MashTun_r1_lineup", 0.2)
+		2, 5:  # she shoves
+			if now - int(_mash.step_ms) > 300:
+				mg.debug_inputs[-1] = {"move": Vector2.ZERO, "action": true}
+				_mash["step"] = int(_mash.step) + 1
+				_mash["step_ms"] = now
+		3:  # BOB, in the mash, swims back to the cask and climbs out
+			var ins := _mash_seen.filter(func(m): return m.round == 1 and m.what == "in" and m.who == "BOB").size()
+			if ins < 1:
+				return
+			if _mash_seen.any(func(m): return m.round == 1 and m.what == "out" and m.who == "BOB"):
+				_mash["step"] = 4
+				_mash["step_ms"] = now
+				_screenshot("MashTun_r1_climbed", 0.3)
+				return
+			if bob.net_state == 3:  # CLIMB
+				return
+			if not mg.climb_target(0, bob.position).is_empty():
+				mg.debug_inputs[0] = {"move": Vector2.ZERO, "hop": (now / 150) % 2 == 0}  # tap, tap
+			else:
+				var to: Vector3 = mg.casks[int(_mash.cask)].position - bob.position
+				mg.debug_inputs[0] = {"move": Vector2(to.x, to.z).normalized()}
+		_:  # BOB stays in and drowns
+			pass
+
+
+## Mash Tun drill: put a player at `at`, facing `facing` (radians).
+func _put(mg: Node, id: int, at: Vector3, facing: float) -> void:
+	var p: Node3D = mg.players[id]
+	p.position = at
+	p.velocity = Vector3.ZERO
+	p.knock_velocity = Vector3.ZERO
+	p.net_facing = facing
+	p.pivot.rotation.y = facing
+
+
 func _event_count(game: String, who: String, reason: String, give: bool) -> int:
 	return _events.filter(func(e): return e.game == game and e.who == who and e.reason == reason and e.give == give).size()
 
@@ -620,6 +741,8 @@ func _finish(outcome: String) -> void:
 	var fire_points := _points.filter(func(p): return p.game == "Firewater")
 	var roulette_points := _points.filter(func(p): return p.game == "ShotRoulette")
 	var bootleg_points := _points.filter(func(p): return p.game == "Bootlegging")
+	var mash_points := _points.filter(func(p): return p.game == "MashTun")
+	var mash_in := func(r: int) -> Array: return _mash_seen.filter(func(m): return m.round == r and m.what == "in")
 	var landed: Array = _drill.get("landed", [])
 	var alice_r2_truck: int = _bootleg_out.filter(func(s): return s.round == 2 and s.who == "ALICE").reduce(func(a, s): return a + s.points, 0)  # + 1 for the shove
 	var checks := {
@@ -675,11 +798,25 @@ func _finish(outcome: String) -> void:
 			and float(_drill.get("bob_back_z", 0.0)) - float(landed[0].bob_z) > 0.5,
 		"bootleg_brace_early_or_mashed_fails": landed.size() == 2 and landed[1].braced_by == "" \
 			and landed[1].hits == ["ALICE"] and int(_drill.get("braces", 0)) == 2,
+		# Mash Tun (see the header).
+		"mash_all_rounds": mash_points.size() == ROUNDS,
+		"mash_hop_up_and_down": _mash.get("hop_air", false) and _mash.get("hop_landed", false),
+		"mash_shoved_in_twice": mash_in.call(1).map(func(m): return [m.who, m.by]) == [["BOB", "ALICE"], ["BOB", "ALICE"]],
+		"mash_climbed_out": _mash_seen.filter(func(m): return m.round == 1 and m.what == "out" and m.who == "BOB").size() == 1,
+		"mash_drowned_kill_is_shovers": mash_points.size() >= 1 and mash_points[0].points.get(-1, 0) == 2 \
+			and mash_points[0].points.get(0, -1) == 0,
+		"mash_surge_raises_mash": float(_mash.get("r2_level_after", -1.0)) >= 0.5,
+		"mash_waterlogged_no_credit": not mash_in.call(2).is_empty() and mash_in.call(2).all(func(m): return m.by == ""),
+		"mash_drink_events": _event_count("MashTun", "BOB", "drowned in the mash", false) >= 1 \
+			and _event_count("MashTun", "ALICE", "drowned someone", true) == 1 \
+			and _event_count("MashTun", "BOB", "drowned someone", true) == 0 \
+			and _event_count("MashTun", "BOB", "climbed back out", true) == 1 \
+			and _events.filter(func(e): return e.game == "MashTun" and e.reason == "last one standing").size() == ROUNDS,
 	}
 	if _four:  # a full lobby: only the flow
 		checks = {
 			"all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS and fire_points.size() == 1 \
-				and roulette_points.size() == ROUNDS and bootleg_points.size() == ROUNDS,
+				and roulette_points.size() == ROUNDS and bootleg_points.size() == ROUNDS and mash_points.size() == ROUNDS,
 			"every_station_has_a_result": _results.size() == 3 * ROUNDS * PLAYERS.size(),
 			"points_for_everyone": _points.all(func(p): return p.points.size() == PLAYERS.size()),
 			"roulette_two_downed_it_r1": _downed.filter(func(d): return d.round == 1).map(func(d): return d.who) in [["BOB", "CARL"], ["CARL", "BOB"]],
@@ -687,6 +824,14 @@ func _finish(outcome: String) -> void:
 			"bootleg_reckless_shot_r1": _bootleg_shot.filter(func(s): return s.round == 1).map(func(s): return s.who) in [["BOB", "DANA"], ["DANA", "BOB"]],
 			"bootleg_careful_escaped_r1": _bootleg_out.filter(func(s): return s.round == 1).size() == 2,
 			"bootleg_bob_shoved_r2": _bootleg_shot.any(func(s): return s.round == 2 and s.who == "BOB"),
+			# Mash Tun: the crowded cask takes all three under at once, with nobody credited, and floats
+			# them back up (no flicker in and out, and floating up isn't climbing out).
+			"mash_crowd_sinks": mash_in.call(1).size() >= 3 and mash_in.call(1).slice(0, 3).map(func(m): return m.who).all(
+				func(w): return w in ["ALICE", "BOB", "CARL"]) and mash_in.call(1).slice(0, 3).all(func(m): return m.by == "") \
+				and int(mash_in.call(1)[2].ms) - int(mash_in.call(1)[0].ms) < 1500 \
+				and not _events.any(func(e): return e.game == "MashTun" and e.reason == "climbed back out"),
+			"mash_one_winner_a_round": mash_points.size() == ROUNDS and _events.filter(
+				func(e): return e.game == "MashTun" and e.reason == "last one standing").size() >= ROUNDS,
 		}
 	var passed := outcome == "completed" and not checks.values().has(false)
 	var report := {"outcome": outcome, "passed": passed, "checks": checks, "results": _results,

@@ -22,6 +22,7 @@ const BORROWED := {
 	"run_hurt": "res://minigames/duck_hunt/animations/duck animations/running_injured.res",
 	"die_standing": "res://minigames/chisel_gauntlet_multiplayer/animations/death shot1.res",
 	"die_running": "res://minigames/duck_hunt/animations/duck animations/running_injured_death.res",
+	"falling": "res://minigames/disco_dodge/animations/falling.res",
 }
 const LIBRARY := "malort"
 const BLEND := 0.2

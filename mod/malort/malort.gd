@@ -1,9 +1,9 @@
-extends Node
+﻿extends Node
 ## Malort-Party main autoload. Registered via override.cfg as "Malort"; lives in malort.pck.
 ## No class_name: the game's global class cache is fixed at startup, so mod classes
 ## must be referenced by path (preload) instead.
 
-const MOD_VERSION: String = "0.10.0"
+const MOD_VERSION: String = "0.11.0"
 const MAIN_MENU_SCENE: String = "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_PATH: String = "user://malort_settings.json"
 

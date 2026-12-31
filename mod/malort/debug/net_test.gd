@@ -26,6 +26,11 @@ extends Node
 ##              the kill is the guest's. The guest only moves while the fed looks away, from its own copy
 ##              of the phases, grabs whiskey and reaches the truck. Each peer must see the other move,
 ##              the bounce, the shot and the escape.
+##   mash       one round of Mash Tun: the host steps onto the guest's cask and shoves it in (the
+##              guest's own peer applies the knockback); the guest swims back and climbs out, waits for
+##              the first surge, then does the same to the host, who stays in and drowns (the guest's
+##              kill, 2-0). Whenever the other player stands still on a cask, its synced position must
+##              be on one of this peer's own casks (they're moved from the clock, not sent).
 ## Each process writes user://malort_net_test_<role>[2].json; the launcher checks and compares them.
 ##
 ## `-- --malort-net-lobby` only opens the developer lobby, for hands-on play.
@@ -40,6 +45,7 @@ const PLAYLISTS: Dictionary = {
 	"firewater": [["Firewater", 1]],
 	"roulette": [["ShotRoulette", 1]],
 	"bootlegging": [["Bootlegging", 1]],
+	"mash": [["MashTun", 1]],
 }
 const REFUSE_VERSION_MISMATCH: int = 1  # NetworkManager.RefuseReason.VersionMismatch
 const ArenaBot = preload("res://malort/debug/arena_bot.gd")
@@ -201,6 +207,25 @@ func _on_minigame_ready(mg: Node) -> void:
 		if multiplayer.is_server():
 			mg.malort_event.connect(func(id: int, _units: int, reason: String, _give: bool) -> void:
 				_facts["event:%s:%d" % [reason, id]] = true)
+	if mg.has_signal("went_in"):  # Mash Tun
+		mg.shove_landed.connect(func(pusher: int, hits: Array) -> void:
+			for h in hits:
+				_facts["shoved:%d:%d" % [pusher, h]] = true
+			_note("MashTun: %d's shove hit %s" % [pusher, hits]))
+		mg.surged.connect(func(index: int) -> void:
+			_facts["surges"] = index + 1
+			get_tree().create_timer(mg.WARN_S + mg.RISE_S + 0.3).timeout.connect(func() -> void:
+				if is_instance_valid(mg) and index == 0:
+					_facts["level_after_surge"] = mg.level))
+		if multiplayer.is_server():
+			mg.went_in.connect(func(id: int, by: int) -> void:
+				_facts["in:%d:by:%d" % [id, by]] = true
+				_note("MashTun: %d went in (shoved by %d)" % [id, by]))
+			mg.climbed_out.connect(func(id: int) -> void:
+				_facts["out:%d" % id] = true
+				_note("MashTun: %d climbed out" % id))
+			mg.malort_event.connect(func(id: int, _units: int, reason: String, _give: bool) -> void:
+				_facts["event:%s:%d" % [reason, id]] = true)
 	if mg.has_signal("bartender_shot"):
 		mg.bartender_shot.connect(func(id: int) -> void:
 			_facts["shot:%s:%d" % [mg.name, id]] = true
@@ -332,6 +357,9 @@ func _drive(mg: Node) -> void:
 		return
 	if mg.name == "Bootlegging":
 		_drive_bootleg(mg, me)
+		return
+	if mg.name == "MashTun":
+		_drive_mash(mg, me)
 		return
 	if mg.is_done(me) or not me in mg.player_ids:
 		return
@@ -491,6 +519,83 @@ func _drive_bootleg(mg: Node, me: int) -> void:
 			goal = b
 	var to := Vector2(goal.x - p.position.x, goal.z - p.position.z)
 	mg.debug_inputs[me] = {"move": to.normalized() if to.length() > 0.05 else Vector2.ZERO}
+
+
+## Mash Tun (see the header). Also samples whether the other player, standing on a cask as it sees
+## them, stands on one of this peer's casks.
+func _drive_mash(mg: Node, me: int) -> void:
+	var p: Node3D = mg.players.get(me)
+	if p == null or not mg.is_alive(me):
+		return
+	mg.debug_inputs[me] = {"move": Vector2.ZERO}
+	var other_id: int = mg.player_ids.filter(func(id): return id != me).front()
+	var other: Node3D = mg.players[other_id]
+	if other.alive and other.net_state == 0 and p.knock_velocity.length() < 0.1:
+		_facts["cask_samples"] = int(_facts.get("cask_samples", 0)) + 1
+		if mg._cask_under(other.position) >= 0:
+			_facts["cask_hits"] = int(_facts.get("cask_hits", 0)) + 1
+		elif int(_facts.get("cask_samples", 0)) % 40 == 0:  # why not: the nearest cask, as this peer has it
+			var near: Array = mg.casks.map(func(k): return [Vector2(k.position.x - other.position.x, k.position.z - other.position.z).length(),
+				k.position.y - other.position.y])
+			near.sort_custom(func(x, y): return x[0] < y[0])
+			_note("cask miss: other at %s, nearest cask %.2f m off, %.2f above, play %.1f" % [other.position, near[0][0], near[0][1], mg.play_time()])
+	if p.knock_velocity.length() > 1.0 and not _facts.has("got_pushed"):
+		_facts["got_pushed"] = true
+		_note("shoved")
+	var t: float = mg.play_time()
+	if role == "host":
+		if not _facts.has("shove1") and t > 1.0 and p.net_state == 0 and other.net_state == 0:
+			if _step_behind(mg, p, other):
+				_facts["shove1"] = t
+				mg.debug_inputs[me]["action"] = true
+				_note("host shoves the guest")
+		return
+	if p.net_state == 2:  # SWIM: back to the nearest cask, then hop to climb out
+		_facts["was_in"] = true
+		if not mg.climb_target(me, p.position).is_empty():
+			mg.debug_inputs[me]["hop"] = (Time.get_ticks_msec() / 150) % 2 == 0
+		else:
+			var best := Vector3.ZERO
+			var best_d := 1e9
+			for c in mg.casks:
+				var d: float = Vector2(c.position.x - p.position.x, c.position.z - p.position.z).length()
+				if c.visible and d < best_d:
+					best_d = d
+					best = c.position
+			mg.debug_inputs[me]["move"] = Vector2(best.x - p.position.x, best.z - p.position.z).normalized()
+		return
+	if _facts.has("was_in") and p.net_state == 0 and not _facts.has("climbed"):
+		_facts["climbed"] = t
+		_note("guest climbed out")
+	if _facts.has("climbed") and int(_facts.get("surges", 0)) >= 1 and not _facts.has("shove2") \
+			and t > float(_facts.climbed) + 1.0 and other.net_state == 0:
+		if _step_behind(mg, p, other):
+			_facts["shove2"] = t
+			mg.debug_inputs[me]["action"] = true
+			_note("guest shoves the host")
+
+
+## Mash Tun: put this peer's player just behind `other` on their cask, facing them and the mash
+## beyond. False if they aren't on a cask (as this peer sees it), or it's under a wall ledge (the
+## ledge would stop them going in).
+func _step_behind(mg: Node, p: Node3D, other: Node3D) -> bool:
+	var c: int = mg._cask_under(other.position)
+	if c < 0:
+		return false
+	var top: Vector3 = mg.casks[c].position
+	for l in mg.LEDGES:
+		if absf(angle_difference(atan2(top.x, top.z), deg_to_rad(float(l[0])))) < deg_to_rad(35.0):
+			return false
+	var out := Vector3(other.position.x - top.x, 0, other.position.z - top.z)
+	if out.length() < 0.15:
+		out = Vector3(top.x, 0, top.z)
+	out = out.normalized()
+	var at := Vector3(other.position.x, top.y + 0.05, other.position.z) - out * 0.6
+	p.position = at
+	p.net_position = at
+	p.velocity = Vector3.ZERO
+	p.net_facing = atan2(out.x, out.z)
+	return true
 
 
 func _on_pushed(_by: int, victim: int) -> void:
@@ -684,6 +789,25 @@ func _checks() -> Dictionary:
 				c["bounce_kill_event"] = _facts.has("event:bounced someone into the light:%d" % guest)
 			else:
 				c["got_pushed"] = _facts.has("got_pushed")
+		"mash":
+			var guest: int = me if role == "join" else int(_facts.get("guest", -999))
+			c["played"] = _states_seen.has("MashTun:Finish")
+			c["casks_agree"] = int(_facts.get("cask_samples", 0)) >= 30 \
+				and float(_facts.get("cask_hits", 0)) / float(_facts.get("cask_samples", 1)) >= 0.9
+			c["saw_both_shoves_land"] = _facts.has("shoved:1:%d" % guest) and _facts.has("shoved:%d:1" % guest)
+			c["saw_surge_raise_mash"] = float(_facts.get("level_after_surge", -1.0)) >= 0.5
+			c["got_pushed"] = _facts.has("got_pushed")
+			c["last_call_tab"] = final_rows.size() == 2
+			if role == "host":
+				var mr: Array = _points.filter(func(p): return p.game == "MashTun")
+				c["guest_in_by_host_then_out"] = _facts.has("in:%d:by:1" % guest) and _facts.has("out:%d" % guest)
+				c["host_in_by_guest"] = _facts.has("in:1:by:%d" % guest)
+				c["guest_won_2_0"] = mr.size() == 1 and int(mr[0].points.get(guest, -1)) == 2 \
+					and int(mr[0].points.get(1, -1)) == 0
+				c["drink_events"] = _facts.has("event:drowned someone:%d" % guest) \
+					and _facts.has("event:climbed back out:%d" % guest) and _facts.has("event:drowned in the mash:1")
+			else:
+				c["climbed_out"] = _facts.has("climbed")
 		"firewater":
 			c["played"] = _states_seen.has("Firewater:Finish")
 			c["saw_other_player_move"] = float(_remote_peak.get("Firewater", 0.0)) > 2.0

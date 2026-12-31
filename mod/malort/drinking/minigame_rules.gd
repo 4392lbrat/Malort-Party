@@ -35,6 +35,8 @@ const TEXTS: Dictionary = {
 	"ShotRoulette": ["Picked the Malort: drink {2n}", "First to lock in and dodged it: give {n}"],
 	"Bootlegging": ["Shot by the fed: drink {2n}", "Caught at dawn: drink {n}", "First to the truck: give {n}",
 		"Shoved someone into the light: give {n}", "Bounced someone into the light: give {n}"],
+	"MashTun": ["Drowned in the mash: drink {2n}", "Drowned someone: give {n}", "Climbed back out: give {n}",
+		"Last one standing: give {n}"],
 }
 
 const PENALTIES_PER_DRINK: int = 3

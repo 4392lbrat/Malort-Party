@@ -127,6 +127,32 @@ func last_one_standing_wins() -> bool:
 	return true
 
 
+## Heights (see arena_player.gd): true gives players gravity, a hop, moving floors and a liquid.
+func has_height() -> bool:
+	return false
+
+
+## Every peer: the top of the liquid (arenas with height).
+func liquid_level() -> float:
+	return -INF
+
+
+## Authority peer: the hop button (action_2: right mouse, K, pad east) went down this frame.
+func hop_pressed(id: int) -> bool:
+	return button_pressed(id, "hop", "action_2")
+
+
+## Authority peer: where a player swimming at `at` can climb out: {"node": Node3D, "local": Vector3,
+## the point on it in its own space}, or {} if nothing is in reach.
+func climb_target(_id: int, _at: Vector3) -> Dictionary:
+	return {}
+
+
+## Every peer: a player's net_state changed (arena_player GROUND, AIR, SWIM, CLIMB): splashes etc.
+func on_state_shown(_id: int, _was: int, _now: int) -> void:
+	pass
+
+
 # --- Host API ----------------------------------------------------------------------------------
 
 func is_alive(id: int) -> bool:
