@@ -10,7 +10,7 @@ extends RefCounted
 const MINIGAMES: Dictionary = {
 	"SteadyPour": {
 		"icon": "res://malort/minigames/steady_pour/icon.png",
-		"brief": "Hold to pour, let go to stop. One pour per round.\n\nFill your glass closest to the percentage shown, without spilling. There is no line, and the foam doesn't count.\nThe tap speeds up the longer you hold, and keeps dripping for a moment after you let go.",
+		"brief": "Hold to pour, let go to stop. One pour per round.\n\nGet closest to the percentage shown without going over. A drop over and the house shoots you.\nNo line on the glass; foam doesn't count. The tap speeds up as you hold and drips a bit after you let go.",
 		"controls": [["POUR (HOLD)", 0, 17]],
 	},
 	"SlideTheGlass": {
@@ -25,7 +25,7 @@ const MINIGAMES: Dictionary = {
 	},
 	"ShotRoulette": {
 		"icon": "res://malort/minigames/shot_roulette/icon.png",
-		"brief": "Watch the barkeep pour the Malort into one shot. He covers them all and shuffles them.\n\nPick a shot and lock it in before time runs out. Several players can pick the same shot.\nPick the Malort and you have to drink it. Nobody picks it? The barkeep drinks it himself.\nThe shuffle gets faster every round.",
+		"brief": "One shot is water. The barkeep fills the rest with Malort, covers them and shuffles them.\n\nFollow the water and lock it in. Several players can pick the same shot.\nEveryone else drinks Malort, and it kills. Nobody finds the water? Everyone drinks. The shuffle speeds up every round.",
 		"controls": [["PICK A SHOT", 6, 13], ["LOCK IN", 0, 17]],
 	},
 	"Bootlegging": {

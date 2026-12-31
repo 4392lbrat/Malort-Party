@@ -11,6 +11,7 @@ const PALM := 0.14
 var target := Vector3.ZERO  # skeleton space: where the palm goes
 var pole := Vector3(-0.6, -1.0, 0.7)  # skeleton space: the way the elbow points
 var twist := 0.0  # radians the forearm rolls about itself (turns the palm)
+var short := 0.0  # how far the last solve fell short of the target (out of reach), in skeleton units
 
 var _upper := -1
 var _fore := -1
@@ -38,6 +39,7 @@ func _process_modification_with_delta(_delta: float) -> void:
 		return
 	to -= to.normalized() * PALM
 	var dir := to.normalized()
+	short = maxf(to.length() - (l1 + l2) * 0.999, 0.0)
 	var d := clampf(to.length(), absf(l1 - l2) + 0.01, (l1 + l2) * 0.999)
 	var out := pole - dir * pole.dot(dir)  # the elbow's way, square to the arm
 	if out.length_squared() < 1e-6:

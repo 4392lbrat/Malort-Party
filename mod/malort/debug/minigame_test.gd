@@ -11,8 +11,9 @@ extends Node
 ## Round 2 skips straight to sudden death, which must light puddles and end the round.
 ## Round 3: a matchbox drops on BOB (stunned), he's handed it and soaked, and ALICE pushes him into a
 ## fire nobody lit: he drops it, slides back and burns, and the kill is ALICE's.
-## Then two rounds of Shot Roulette: BOB follows the Malort and dies of it, then everyone dodges it and
-## the barkeep downs it; ALICE locks in first both times.
+## Then two rounds of Shot Roulette: ALICE follows the water and locks in first while BOB picks a Malort
+## and dies of it; then nobody finds the water, everyone dies and the barkeep drinks it. The barkeep's
+## hands must stay on the bottle and the cups.
 ## Then two rounds of Bootlegging: ALICE only moves while the fed has his back turned, grabs whiskey
 ## and reaches the truck first; BOB never stops in round 1 (shot), and in round 2 ALICE shoves him
 ## into the searchlight (shot, and the kill is hers). Round 2 opens with a brace drill: BOB shoves
@@ -31,7 +32,7 @@ extends Node
 ## the flow is checked. In Mash Tun round 1 ALICE, BOB and CARL crowd onto one float, which sinks,
 ## then walk off into the mash till they're out of lives; in round 2 all but DANA do. DANA wins both.
 
-const TIMEOUT_MS: int = 10 * 60 * 1000
+const TIMEOUT_MS: int = 12 * 60 * 1000
 const FOUR: Dictionary = {-1: "ALICE", 0: "BOB", 1: "CARL", 2: "DANA"}
 const CAREFUL: Array = [-1, 1]  # play to win (ALICE, CARL)
 const RECKLESS: Array = [0, 2]  # spill, smash, follow the Malort (BOB, DANA)
@@ -65,8 +66,9 @@ var _events: Array = []  # malort_event emissions
 var _sudden: Dictionary = {}  # Firewater round 2: "shown", "fire"
 var _push: Dictionary = {}  # Firewater round 3: what happened, step by step
 var _shots_fired: Array = []  # bar games: {game, round, who} for every bartender shot
-var _downed: Array = []  # Shot Roulette: {round, who} for everyone who downed the Malort
+var _downed: Array = []  # Shot Roulette: {round, who, malort, grab (hand off the shot, m)} per shot downed
 var _roulette: Dictionary = {}  # Shot Roulette: what the harness saw this round
+var _hand_miss: Array = []  # Shot Roulette: {round, miss}: the barkeep's hands, furthest off their goal
 var _bootleg: Dictionary = {}  # Bootlegging: what the harness saw this round
 var _bootleg_shot: Array = []  # Bootlegging: {round, who} for everyone the fed shot
 var _bootleg_out: Array = []  # Bootlegging: {round, who, points} for everyone who reached the truck
@@ -147,10 +149,12 @@ func _on_minigame_ready(mg: Node) -> void:
 		_points.append({"game": mg.name, "round": mg.round_number, "points": points})
 		_screenshot("%s_r%d_result" % [mg.name, mg.round_number], 1.5)
 		_note("%s round %d points %s" % [mg.name, mg.round_number, points]))
-	if mg.has_signal("malort_downed"):
-		mg.malort_downed.connect(func(id: int) -> void:
-			_downed.append({"round": mg.round_number, "who": PLAYERS.get(id, "BARKEEP")})
-			_note("ShotRoulette round %d: %s downed the Malort" % [mg.round_number, PLAYERS.get(id, "BARKEEP")])
+	if mg.has_signal("drank"):
+		mg.drank.connect(func(id: int, malort: bool) -> void:
+			_downed.append({"round": mg.round_number, "who": PLAYERS.get(id, "BARKEEP"), "malort": malort,
+				"grab": float(mg.grab_miss.get(id, 1.0))})
+			_note("ShotRoulette round %d: %s downed the %s (hand %.3f m off the shot)" % [mg.round_number, PLAYERS.get(id, "BARKEEP"),
+				"Malort" if malort else "water", mg.grab_miss.get(id, -1.0)])
 			if id != mg.NO_ID:
 				_screenshot("ShotRoulette_r%d_dead" % mg.round_number, 1.6))
 		mg.player_scores_finalized.connect(func(_points: Dictionary) -> void:  # the reveal
@@ -254,7 +258,8 @@ func _on_minigame_state(state_name: StringName, mg: Node) -> void:
 		_screenshot("%s_r%d_play" % [mg.name, mg.round_number], 2.0)
 		if mg.name == "ShotRoulette":
 			_roulette = {}
-			for shot in [["pour", 1.6], ["covered", 3.2], ["shuffle", mg.SHUFFLE_AT + 0.9]]:
+			for shot in [["pour", mg.POUR_FROM + mg.POUR_EACH + mg.MOVE_S + mg.TIP_S + 0.1], ["covered", mg.cover_at() + 0.5],
+					["shuffle_start", mg.shuffle_at() + 0.12], ["shuffle", mg.shuffle_at() + 0.9]]:
 				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1])
 		if mg.name == "SlideTheGlass":  # ALICE winding up; in round 2 BOB straining at full power
 			_screenshot("%s_r%d_windup" % [mg.name, mg.round_number], 1.4)
@@ -319,19 +324,24 @@ func _briefing_pages(briefing, name: String) -> void:
 	_paging = false
 
 
-## ALICE: aim for perfect. BOB: hold forever in Steady Pour (spill); in Slide the Glass, never press
-## (round 1), then hold forever (round 2).
+## ALICE: aim for perfect. BOB: in Steady Pour, spill (round 1) then stop just over the line
+## (round 2); in Slide the Glass, never press (round 1), then hold forever (round 2).
 func _drive(mg: Node) -> void:
 	var t := (Time.get_ticks_msec() - _play_started_ms) / 1000.0
 	var careful := CAREFUL.filter(func(id): return PLAYERS.has(id))
 	var reckless := RECKLESS.filter(func(id): return PLAYERS.has(id))
 	if mg.name == "SteadyPour":
+		# Round 1 BOB holds until it overflows (SPILLED); round 2 he stops a little over the line,
+		# under the brim (OVER). Both get him shot. ALICE stops safely under the line.
+		var line: float = mg.params.target - mg.params.drip
 		for id in reckless:
-			mg.debug_inputs[id] = t > 0.3
+			if mg.round_number == 1:
+				mg.debug_inputs[id] = t > 0.3
+			else:
+				mg.debug_inputs[id] = t > 0.3 and mg._level.get(id, 0.0) < line + 0.06
 		for id in careful:
 			if t > 0.5 and not mg.is_done(id):
-				var stop_at: float = mg.params.target - mg.params.drip
-				mg.debug_inputs[id] = mg._level.get(id, 0.0) < stop_at - 0.004
+				mg.debug_inputs[id] = mg._level.get(id, 0.0) < line - 0.02
 	elif mg.name == "SlideTheGlass":
 		# Round 1's first slide: nobody slides (all tied: again). BOB: never slides in round 1; holds
 		# forever in round 2 (the auto-release: HELD TOO LONG, smashed).
@@ -409,22 +419,35 @@ func _drive(mg: Node) -> void:
 			mg.kill(0, mg.NOBODY, "timeout")
 
 
-## Shot Roulette: once the pick opens, ALICE goes to a cup next to the Malort and locks in first.
-## BOB follows the Malort in round 1 (and downs it), and dodges it in round 2 (the barkeep downs it).
+## Shot Roulette. Until the pick opens: how far the barkeep's hands get from the bottle and the cups.
+## Round 1: ALICE (and CARL) follow the water, ALICE locking in first; BOB (and DANA) pick a Malort.
+## Round 2: everyone picks a Malort, so everyone dies and the barkeep drinks the water.
 func _drive_roulette(mg: Node) -> void:
 	if not mg.picking():
+		var part := "pour" if mg._time() < mg.cover_at() else "shuffle"
+		if mg.keep_hand_miss() > float(_roulette.get(part, 0.0)):
+			_roulette[part + "_at"] = "t=%.2f x=%.2f L=%s R=%s" % [mg._time(), mg._keep.position.x, _ik_world(mg._keep_rig, "L"), _ik_world(mg._keep_rig, "R")]
+		_roulette[part] = maxf(float(_roulette.get(part, 0.0)), mg.keep_hand_miss())
+		_roulette["miss"] = maxf(float(_roulette.get("miss", 0.0)), mg.keep_hand_miss())
+		if mg.keep_hands_crossed() > float(_roulette.get("crossed", 0.0)):
+			_roulette["crossed"] = mg.keep_hands_crossed()
+			_roulette["crossed_at"] = "t=%.2f x=%.2f L=%s R=%s" % [mg._time(), mg._keep.position.x, _ik_world(mg._keep_rig, "L"), _ik_world(mg._keep_rig, "R")]
 		return
 	var n: int = mg.params.cups
-	var malort: int = mg.malort_slot()
+	var safe: int = mg.safe_slot()
 	if not _roulette.has("pick_ms"):
 		_roulette["pick_ms"] = Time.get_ticks_msec()
-		_roulette["malort"] = malort
+		_hand_miss.append({"round": mg.round_number, "miss": _roulette.get("miss", 0.0), "crossed": _roulette.get("crossed", 0.0)})
+		_note("ShotRoulette round %d: barkeep's hands at most %.3f m off (pour %.3f, shuffle %.3f)" % [mg.round_number,
+			_roulette.get("miss", 0.0), _roulette.get("pour", 0.0), _roulette.get("shuffle", 0.0)])
+		_note("  worst: pour %s; shuffle %s" % [_roulette.get("pour_at", "-"), _roulette.get("shuffle_at", "-")])
+		_note("  hands crossed by up to %.3f m (%s)" % [_roulette.get("crossed", 0.0), _roulette.get("crossed_at", "-")])
 		var first: bool = mg.round_number == 1
-		mg.debug_cursor[-1] = (malort + 1) % n
-		mg.debug_cursor[0] = malort if first else (malort + 2) % n
-		if _four:  # CARL follows the Malort with BOB; DANA dodges it
-			mg.debug_cursor[1] = malort if first else (malort + 1) % n
-			mg.debug_cursor[2] = (malort + n - 1) % n
+		mg.debug_cursor[-1] = safe if first else (safe + 1) % n
+		mg.debug_cursor[0] = (safe + 1) % n if first else (safe + 2) % n
+		if _four:  # CARL finds the water with ALICE in round 1; DANA never does
+			mg.debug_cursor[1] = safe if first else (safe + 1) % n
+			mg.debug_cursor[2] = (safe + n - 1) % n
 		_screenshot("ShotRoulette_r%d_pick" % mg.round_number, 0.9)
 	var t := (Time.get_ticks_msec() - int(_roulette.pick_ms)) / 1000.0
 	var lock_at := {-1: 1.2, 1: 1.6, 0: 2.0, 2: 2.4}  # ALICE first
@@ -802,10 +825,11 @@ func _finish(outcome: String) -> void:
 		"both_games_all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS,
 		"alice_wins_every_round": (pour_points + slide_points).all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
 		"bob_spills": "SPILLED!" in texts,
+		"bob_over_the_line": "OVER!" in texts,
 		"bob_never_slid": "NEVER SLID" in texts,
 		"bob_held_too_long": "HELD TOO LONG" in texts,
 		"alice_close": _results.filter(func(r): return r.id == -1 and r.game in ["SteadyPour", "SlideTheGlass"]).all(func(r): return "PERFECT" in r.text or "%" in r.text or "CM SHORT" in r.text),
-		"drink_callouts_for_events": "spilled" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
+		"drink_callouts_for_events": "spilled" in calls and "over the line" in calls and ("perfect pour" in calls or "perfect slide" in calls or "%" in texts),
 		"firewater_players_ran": _arena_moved.size() == 2 and _arena_moved.values().all(func(d): return d > 2.0),
 		"firewater_alice_picked_up": _arena_picked,
 		"firewater_throw_hit_bob": _arena_throws.any(func(th): return th.hit == 0 and th.by == -1),
@@ -815,7 +839,7 @@ func _finish(outcome: String) -> void:
 			and _has_event("ALICE", "last one standing", true),
 		"firewater_sudden_death": _sudden.has("shown") and _sudden.has("fire") and fire_points.size() >= 2,
 		"firewater_kill_ends_round": fire_points.size() >= 1 and fire_points[0].points.get(-1, 0) == 2 and fire_points[0].points.get(0, 0) == 0,
-		# BOB spills every pour (the house gun) and smashes in slide round 2 (the barkeep); ALICE never.
+		# BOB spills or overpours every pour (the house gun) and smashes in slide round 2 (the barkeep); ALICE never.
 		"pour_spiller_shot_each_round": _shots_fired.filter(func(s): return s.game == "SteadyPour" and s.who == "BOB").size() == ROUNDS,
 		"slide_smasher_shot": _shots_fired.any(func(s): return s.game == "SlideTheGlass" and s.who == "BOB" and s.round == 2),
 		# Slide the Glass: round 1 opens with an all-tied slide (nobody shot, again), then BOB, who
@@ -831,16 +855,18 @@ func _finish(outcome: String) -> void:
 		"firewater_push_knocks_item_loose": _push.get("held_before", false) and _push.get("dropped", false),
 		"firewater_push_kill_is_pushers": fire_points.size() == 3 and fire_points[2].points.get(-1, 0) == 2 \
 			and fire_points[2].points.get(0, 0) == 0,
-		# Shot Roulette: BOB picks the Malort in round 1 and dies of it; nobody does in round 2.
+		# Shot Roulette: ALICE finds the water in round 1 and BOB dies of a Malort; in round 2 nobody
+		# finds it, both die and the barkeep drinks the water.
 		"roulette_all_rounds": roulette_points.size() == ROUNDS,
 		"roulette_points": roulette_points.size() == ROUNDS and roulette_points[0].points.get(-1, 0) == 1 \
-			and roulette_points[0].points.get(0, 1) == 0 and roulette_points[1].points.get(-1, 0) == 1 \
-			and roulette_points[1].points.get(0, 0) == 1,
-		"roulette_bob_downed_it_r1": _downed.any(func(d): return d.round == 1 and d.who == "BOB"),
-		"roulette_barkeep_downed_it_r2": _downed.any(func(d): return d.round == 2 and d.who == "BARKEEP"),
-		"roulette_alice_never_downed_it": not _downed.any(func(d): return d.who == "ALICE"),
-		"roulette_drink_events": _event_count("ShotRoulette", "BOB", "picked the malort", false) == 1 \
-			and _event_count("ShotRoulette", "ALICE", "first to lock in and dodged it", true) == ROUNDS,
+			and roulette_points[0].points.get(0, 1) == 0 and roulette_points[1].points.get(-1, 1) == 0 \
+			and roulette_points[1].points.get(0, 1) == 0,
+		"roulette_r1_bob_died_alice_lived": _downed.filter(func(d): return d.round == 1).map(func(d): return [d.who, d.malort]) == [["BOB", true]],
+		"roulette_r2_all_died_barkeep_drank_water": _roulette_downed(2) == [["ALICE", true], ["BARKEEP", false], ["BOB", true]],
+		"roulette_drink_events": _event_count("ShotRoulette", "BOB", "downed the malort", false) == ROUNDS \
+			and _event_count("ShotRoulette", "ALICE", "downed the malort", false) == 1 \
+			and _event_count("ShotRoulette", "ALICE", "first to lock in the water", true) == 1,
+		"roulette_hands_on": _hands_on(),
 		# Bootlegging: BOB is shot for moving in round 1 and shoved into the light by ALICE in round 2;
 		# ALICE gets to the truck first both times with whiskey.
 		"bootleg_all_rounds": bootleg_points.size() == ROUNDS,
@@ -887,8 +913,10 @@ func _finish(outcome: String) -> void:
 				and roulette_points.size() == ROUNDS and bootleg_points.size() == ROUNDS and mash_points.size() == ROUNDS,
 			"every_station_has_a_result": _results.size() == 3 * ROUNDS * PLAYERS.size(),
 			"points_for_everyone": _points.all(func(p): return p.points.size() == PLAYERS.size()),
-			"roulette_two_downed_it_r1": _downed.filter(func(d): return d.round == 1).map(func(d): return d.who) in [["BOB", "CARL"], ["CARL", "BOB"]],
-			"roulette_barkeep_downed_it_r2": _downed.any(func(d): return d.round == 2 and d.who == "BARKEEP"),
+			"roulette_r1_bob_dana_died": _roulette_downed(1) == [["BOB", true], ["DANA", true]],
+			"roulette_r2_all_died_barkeep_drank_water": _roulette_downed(2) \
+				== [["ALICE", true], ["BARKEEP", false], ["BOB", true], ["CARL", true], ["DANA", true]],
+			"roulette_hands_on": _hands_on(),
 			# Slide the Glass: BOB and DANA go together (never slid / smashed), then CARL (shorter):
 			# ALICE outlasts all three, CARL two.
 			"slide_last_one_standing": slide_points.size() == ROUNDS and slide_points.all(func(p): return p.points.get(-1, -1) == 3 \
@@ -938,3 +966,25 @@ func _stress_shot() -> void:
 	var path := "user://malort_shot_drinks_stress.png"
 	get_viewport().get_texture().get_image().save_png(path)
 	_shots.append(ProjectSettings.globalize_path(path))
+
+
+## Shot Roulette: [who, malort] for everyone who downed a shot in a round, by name.
+func _roulette_downed(round_number: int) -> Array:
+	var seen: Array = _downed.filter(func(d): return d.round == round_number).map(func(d): return [d.who, d.malort])
+	seen.sort_custom(func(a, b): return a[0] < b[0])
+	return seen
+
+
+## Shot Roulette: the barkeep's hands stayed on the bottle and the cups, uncrossed, every round,
+## and every drinker's hand reached the shot (within 6 cm).
+func _hands_on() -> bool:
+	return _hand_miss.size() == ROUNDS and _hand_miss.all(func(m): return float(m.miss) < 0.06 and float(m.crossed) < 0.02) \
+		and not _downed.is_empty() and _downed.all(func(d): return float(d.grab) < 0.06)
+
+
+## Where a rig's hand is aimed (world), or "-" when it isn't placed.
+func _ik_world(rig: Node, side: String) -> String:
+	if not rig._ik.has(side) or rig._ik[side].influence < 0.99:
+		return "-"
+	var at: Vector3 = rig.skeleton.global_transform * rig._ik[side].target
+	return "(%.2f, %.2f, %.2f) short %.3f" % [at.x, at.y, at.z, rig.miss(side)]

@@ -1,17 +1,17 @@
 extends "res://malort/minigames/shared/bar_minigame.gd"
 ## STEADY POUR: hold to pour, let go to stop. One pour per round. Each round names a fill (say 72%)
-## and there's no line on the glass: closest to it wins; over the brim is a spill. The tap speeds up
-## the longer you hold, and keeps dripping for a moment after you let go (the drip is the same for
-## everyone in a round, but unannounced). A head of foam rides on the beer while it pours and settles
-## after; only the beer counts. Spill it and the house deals with you: a flap in the tap column opens,
-## a little revolver swings out on an arm, turns on the bartender and shoots them (every peer, from the
-## result, like the rest of the show).
+## and there's no line on the glass: closest to it without going over wins. Over it at all (drip
+## included) and the house deals with you; over the brim it spills too. The tap speeds up the longer
+## you hold, and keeps dripping for a moment after you let go (the drip is the same for everyone in a
+## round, but unannounced). A head of foam rides on the beer while it pours and settles after; only
+## the beer counts. The house: a flap in the tap column opens, a little revolver swings out on an arm,
+## turns on the bartender and shoots them (every peer, from the result, like the rest of the show).
 
 const SPACING := 0.8
 const COUNTER_Y := 1.0
 const GLASS_H := Props.PINT_H
 const TAP_Y := COUNTER_Y + GLASS_H + 0.3  # top of the tap column
-const PERFECT := 0.015  # within 1.5% of the glass
+const PERFECT := 0.015  # within 1.5% of the glass under the line
 const SPILL_AT := 1.0
 const AUTO_STOP := 1.15  # holding past this ends the pour anyway
 const DRIP_SECONDS := 0.8
@@ -46,7 +46,7 @@ var _house_gun: Dictionary = {}  # id -> {flap, swing, gun}: folded away until a
 
 func _ready() -> void:
 	play_seconds = 12.0
-	results_seconds = 4.5  # a spill at the last moment still gets the house gun
+	results_seconds = 4.5  # going over at the last moment still gets the house gun
 	super._ready()
 
 
@@ -212,7 +212,7 @@ func make_round_params(round_number: int, _total_rounds: int) -> Dictionary:
 
 
 func on_round_params() -> void:
-	set_info("POUR IT %d%% FULL  -  FOAM DOESN'T COUNT" % roundi(float(params.target) * 100.0))
+	set_info("UP TO %d%%  -  NOT A DROP OVER  -  FOAM DOESN'T COUNT" % roundi(float(params.target) * 100.0))
 
 
 func update_player(id: int, pressed: bool, delta: float) -> void:
@@ -245,10 +245,23 @@ func force_finish(id: int) -> Dictionary:
 func evaluate_result(_id: int, raw: Dictionary) -> Dictionary:
 	var poured := clampf(float(raw.get("level", 0.0)), 0.0, AUTO_STOP)
 	var final: float = poured + (float(params.drip) if poured > 0.0 else 0.0)
-	var error: float = absf(final - float(params.target))
-	var bust := final > SPILL_AT
-	var text := "SPILLED!" if bust else ("PERFECT!" if error < PERFECT else "%.1f%%" % (final * 100.0))
-	return {"level": final, "error": error, "bust": bust, "text": text}
+	return judge_pour(final, float(params.target))
+
+
+## A final fill (drip included) against the round's line: under it, closer is better; over it at
+## all is a bust (over the brim, a spill).
+static func judge_pour(final: float, target: float) -> Dictionary:
+	var error: float = absf(final - target)
+	var spilled := final > SPILL_AT
+	var bust := final > target
+	var text := "%.1f%%" % (final * 100.0)
+	if spilled:
+		text = "SPILLED!"
+	elif bust:
+		text = "OVER! %.1f%%" % (final * 100.0)
+	elif error < PERFECT:
+		text = "PERFECT!"
+	return {"level": final, "error": error, "bust": bust, "spilled": spilled, "text": text}
 
 
 func on_result(id: int, result: Dictionary) -> void:
@@ -289,7 +302,7 @@ func _stop_stream(id: int) -> void:
 
 func result_events(_id: int, result: Dictionary) -> Array:
 	if result.bust and result.has("level"):
-		return [[1, "spilled", false]]
+		return [[1, "spilled" if result.get("spilled", false) else "over the line", false]]
 	if not result.bust and result.error < PERFECT:
 		return [[1, "perfect pour", true]]
 	return []
