@@ -7,6 +7,8 @@ extends Node
 ## `--malort-net-scenario=<name>` (default basic):
 ##   basic      Steady Pour then Slide the Glass. The guest wins the pour, the host the slide, so
 ##              each gets a give turn (the guest's over _give_input_rpc). Also records the picker.
+##              The slide's first throw nobody takes (all tied: again); then the barkeep shoots
+##              the guest, who never slides.
 ##   mismatch   the guest joins with a different game_version and must be refused.
 ##   drop-play  the guest quits mid-pour; the host must finish the round and the session alone.
 ##   drop-give  the guest quits during its own give turn; the turn must end at once.
@@ -231,6 +233,10 @@ func _on_minigame_ready(mg: Node) -> void:
 				_note("MashTun: %d fished out" % id))
 			mg.malort_event.connect(func(id: int, _units: int, reason: String, _give: bool) -> void:
 				_facts["event:%s:%d" % [reason, id]] = true)
+	if mg.has_signal("judged"):  # Slide the Glass, on every peer
+		mg.judged.connect(func(n: int, shot: Array, tie: bool) -> void:
+			_facts["judged:%d" % n] = "tie" if tie else ",".join(shot.map(func(id): return str(id)))
+			_note("SlideTheGlass throw %d: %s" % [n, _facts["judged:%d" % n]]))
 	if mg.has_signal("bartender_shot"):
 		mg.bartender_shot.connect(func(id: int) -> void:
 			_facts["shot:%s:%d" % [mg.name, id]] = true
@@ -380,7 +386,9 @@ func _drive(mg: Node) -> void:
 			var stop_at: float = mg.params.target - mg.params.drip
 			mg.debug_inputs[me] = mg._level.get(me, 0.0) < stop_at - 0.004
 	elif mg.name == "SlideTheGlass":
-		if not aim:
+		if scenario == "basic" and mg.throw_number == 1:
+			mg.debug_inputs[me] = false  # nobody slides: all tied, so they slide again
+		elif not aim:
 			mg.debug_inputs[me] = false
 		elif t > 0.5:
 			var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
@@ -705,7 +713,13 @@ func _checks() -> Dictionary:
 			c["saw_other_player_live"] = float(_remote_peak.get("SteadyPour", 0.0)) > 0.3
 			c["host_spilled_guest_never_slid"] = "SPILLED!" in texts and "NEVER SLID" in texts
 			c["house_gun_shot_host"] = _facts.has("shot:SteadyPour:1")  # every peer plays the death
-			c["nobody_else_shot"] = _facts.keys().filter(func(k): return str(k).begins_with("shot:")).size() == 1
+			# Slide the Glass: the first slide nobody takes (all tied), then the guest never slides
+			# and the barkeep shoots it: on both peers.
+			var slide_shot: Array = _facts.keys().filter(func(k): return str(k).begins_with("shot:SlideTheGlass:"))
+			c["slide_tie_then_guest_shot"] = str(_facts.get("judged:1", "")) == "tie" \
+				and str(_facts.get("judged:2", "")) not in ["", "tie", "1"] \
+				and slide_shot.size() == 1 and slide_shot[0] != "shot:SlideTheGlass:1"
+			c["nobody_else_shot"] = _facts.keys().filter(func(k): return str(k).begins_with("shot:")).size() == 2
 			c["callouts_shown"] = not _callouts.is_empty()
 			c["last_call_tab"] = final_rows.size() == 2
 			c["picker_landed_on_next_game"] = not _picks.is_empty() \
