@@ -3,6 +3,8 @@ extends Node
 ## Plays a local session of Steady Pour then Slide the Glass (2 rounds each) with two fake players,
 ## pressing the button through BarMinigame.debug_inputs:
 ##   ALICE aims for a perfect result every round; BOB overdoes it (spills) or never plays.
+##   Slide the Glass is last one standing: round 1 opens with a slide nobody takes (all tied: they
+##   slide again), then BOB is shot; in a full lobby CARL aims a little short, so he goes last.
 ## Then one round of Firewater: both run (ArenaMinigame.debug_inputs), then BOB stands still while
 ## ALICE (debug/arena_bot.gd) fetches vodka and matches and throws them at him until he burns to
 ## death: 2-0 (kill + last one standing), with the burned / kill / last-one-standing drink events.
@@ -71,6 +73,8 @@ var _bootleg_out: Array = []  # Bootlegging: {round, who, points} for everyone w
 var _drill: Dictionary = {}  # Bootlegging round 2: the brace drill (see the header)
 var _mash: Dictionary = {}  # Mash Tun: the drill's steps and what was seen (see the header)
 var _mash_seen: Array = []  # Mash Tun: {round, what ("in"/"out"), who, by, ms}
+var _slide_throw: Dictionary = {}  # Slide the Glass: the throw being driven ("round:throw") and when it began
+var _slide_judged: Array = []  # Slide the Glass: {round, throw, shot (names), tie}
 
 
 func _ready() -> void:
@@ -152,6 +156,14 @@ func _on_minigame_ready(mg: Node) -> void:
 		mg.player_scores_finalized.connect(func(_points: Dictionary) -> void:  # the reveal
 			for shot in [["reveal", 0.5], ["slide", 1.3], ["sip", 2.2], ["gag", 3.0]]:
 				_screenshot("ShotRoulette_r%d_%s" % [mg.round_number, shot[0]], shot[1]))
+	if mg.has_signal("judged"):  # Slide the Glass
+		mg.judged.connect(func(n: int, shot: Array, tie: bool) -> void:
+			var names: Array = shot.map(func(id): return PLAYERS.get(id, id))
+			names.sort()
+			_slide_judged.append({"round": mg.round_number, "throw": n, "shot": names, "tie": tie})
+			_note("SlideTheGlass round %d throw %d: shot %s%s" % [mg.round_number, n, names, " (all tied)" if tie else ""])
+			if not shot.is_empty():
+				_screenshot("SlideTheGlass_r%d_t%d_shot" % [mg.round_number, n], 0.9))
 	if mg.has_signal("went_in"):  # Mash Tun
 		mg.went_in.connect(func(id: int, by: int) -> void:
 			var entry := {"round": mg.round_number, "what": "in", "who": PLAYERS.get(id, id), "by": PLAYERS.get(by, ""),
@@ -321,13 +333,20 @@ func _drive(mg: Node) -> void:
 				var stop_at: float = mg.params.target - mg.params.drip
 				mg.debug_inputs[id] = mg._level.get(id, 0.0) < stop_at - 0.004
 	elif mg.name == "SlideTheGlass":
-		# BOB: never slides in round 1; holds forever in round 2 (the auto-release: HELD TOO LONG).
+		# Round 1's first slide: nobody slides (all tied: again). BOB: never slides in round 1; holds
+		# forever in round 2 (the auto-release: HELD TOO LONG, smashed).
+		if _slide_throw.get("key", "") != "%d:%d" % [mg.round_number, mg.throw_number]:
+			_slide_throw = {"key": "%d:%d" % [mg.round_number, mg.throw_number], "ms": Time.get_ticks_msec()}
+		var tt := (Time.get_ticks_msec() - int(_slide_throw.ms)) / 1000.0
+		var sit_out: bool = mg.round_number == 1 and mg.throw_number == 1
 		for id in reckless:
-			mg.debug_inputs[id] = mg.round_number >= 2 and t > 0.3
+			mg.debug_inputs[id] = mg.round_number >= 2 and tt > 0.3
 		for id in careful:
-			if t > 0.5 and not mg.is_done(id):
-				# ALICE: let go just short of the edge (power only climbs, so release on the way up).
-				var want: float = (0.95 / mg.params.slick - 0.2) / 0.95
+			mg.debug_inputs[id] = false
+			if tt > 0.5 and not mg.is_done(id) and not sit_out:
+				# ALICE: let go just short of the edge (power only climbs, so release on the way up);
+				# CARL a little shorter, so he's shot once only the two of them are left.
+				var want: float = (0.95 / mg.params.slick - 0.2) / 0.95 - (0.15 if id == 1 else 0.0)
 				mg.debug_inputs[id] = mg._power.get(id, 0.0) < want - 0.04
 	elif mg.name == "Bootlegging":
 		_drive_bootleg(mg)
@@ -799,6 +818,13 @@ func _finish(outcome: String) -> void:
 		# BOB spills every pour (the house gun) and smashes in slide round 2 (the barkeep); ALICE never.
 		"pour_spiller_shot_each_round": _shots_fired.filter(func(s): return s.game == "SteadyPour" and s.who == "BOB").size() == ROUNDS,
 		"slide_smasher_shot": _shots_fired.any(func(s): return s.game == "SlideTheGlass" and s.who == "BOB" and s.round == 2),
+		# Slide the Glass: round 1 opens with an all-tied slide (nobody shot, again), then BOB, who
+		# never slides, is shot; round 2 he smashes and is shot on the first slide.
+		"slide_tie_slides_again": _slide_judged.map(func(j): return [j.round, j.throw, j.shot, j.tie]) \
+			== [[1, 1, [], true], [1, 2, ["BOB"], false], [2, 1, ["BOB"], false]],
+		"slide_drink_events": _event_count("SlideTheGlass", "BOB", "shot by the barkeep", false) == ROUNDS \
+			and _event_count("SlideTheGlass", "ALICE", "last one standing", true) == ROUNDS \
+			and _event_count("SlideTheGlass", "ALICE", "shot by the barkeep", false) == 0,
 		"careful_player_never_shot": not _shots_fired.any(func(s): return s.who == "ALICE"),
 		"firewater_falling_item_stuns": _push.has("stunned"),
 		"firewater_push_knocks_back": float(_push.get("moved", 0.0)) > 1.0,
@@ -863,6 +889,12 @@ func _finish(outcome: String) -> void:
 			"points_for_everyone": _points.all(func(p): return p.points.size() == PLAYERS.size()),
 			"roulette_two_downed_it_r1": _downed.filter(func(d): return d.round == 1).map(func(d): return d.who) in [["BOB", "CARL"], ["CARL", "BOB"]],
 			"roulette_barkeep_downed_it_r2": _downed.any(func(d): return d.round == 2 and d.who == "BARKEEP"),
+			# Slide the Glass: BOB and DANA go together (never slid / smashed), then CARL (shorter):
+			# ALICE outlasts all three, CARL two.
+			"slide_last_one_standing": slide_points.size() == ROUNDS and slide_points.all(func(p): return p.points.get(-1, -1) == 3 \
+				and p.points.get(1, -1) == 2 and p.points.get(0, -1) == 0 and p.points.get(2, -1) == 0),
+			"slide_pair_then_one": _slide_judged.filter(func(j): return not j.tie).map(func(j): return [j.round, j.shot]) \
+				== [[1, ["BOB", "DANA"]], [1, ["CARL"]], [2, ["BOB", "DANA"]], [2, ["CARL"]]],
 			"bootleg_reckless_shot_r1": _bootleg_shot.filter(func(s): return s.round == 1).map(func(s): return s.who) in [["BOB", "DANA"], ["DANA", "BOB"]],
 			"bootleg_careful_escaped_r1": _bootleg_out.filter(func(s): return s.round == 1).size() == 2,
 			"bootleg_bob_shoved_r2": _bootleg_shot.any(func(s): return s.round == 2 and s.who == "BOB"),

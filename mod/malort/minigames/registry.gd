@@ -15,7 +15,7 @@ const MINIGAMES: Dictionary = {
 	},
 	"SlideTheGlass": {
 		"icon": "res://malort/minigames/slide_the_glass/icon.png",
-		"brief": "Hold to wind up, let go to slide your glass down the bar.\n\nThe further the arm goes back, the harder the throw. Shaking means nearly full. Hold too long and you let go anyway.\nStop closest to the far edge without going over.\nWet bars slide farther, sticky bars stop short.",
+		"brief": "Hold to wind up, let go to slide your glass down the bar.\n\nThe further the arm goes back, the harder the throw. Shaking means nearly full. Hold too long and you let go anyway.\nGet it as far as you can without going over the edge. Shortest slide gets shot by the barkeep, and a smashed glass counts as no slide at all.\nEveryone left slides again until one bartender is standing. Wet bars slide farther, sticky bars stop short.",
 		"controls": [["WIND UP (HOLD), RELEASE TO SLIDE", 0, 17]],
 	},
 	"Firewater": {

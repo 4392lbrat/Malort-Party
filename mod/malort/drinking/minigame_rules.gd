@@ -30,7 +30,7 @@ const TEXTS: Dictionary = {
 	"ForkliftCertified": ["Eliminated: drink {n}"],
 	# Malort minigames report their own events through the malort_event signal.
 	"SteadyPour": ["Spilled: drink {n}", "Perfect pour: give {n}"],
-	"SlideTheGlass": ["Glass off the end: drink {n}", "Perfect slide: give {n}"],
+	"SlideTheGlass": ["Shortest slide, shot: drink {2n}", "Last one standing: give {2n}", "Perfect slide: give {n}"],
 	"Firewater": ["Burned: drink {n}", "Set yourself on fire: drink {2n}", "Every kill: give {n}", "Last one standing: give {n}"],
 	"ShotRoulette": ["Picked the Malort: drink {2n}", "First to lock in and dodged it: give {n}"],
 	"Bootlegging": ["Shot by the fed: drink {2n}", "Caught at dawn: drink {n}", "First to the truck: give {n}",

@@ -29,7 +29,7 @@ Bootstrap never opens this scene in release builds, so `--malort-net-test=host|j
 
 | Scenario | What it proves |
 |---|---|
-| `basic` | Both bar minigames, `_live_rpc` both ways, a client's give turn, picker grid and landing identical on both peers |
+| `basic` | Both bar minigames, `_live_rpc` both ways, Slide the Glass's next throw after a tie (`_throw_rpc`) and the barkeep's verdict on both peers, a client's give turn, picker grid and landing identical on both peers |
 | `mismatch` | A guest with a different `game_version` is refused (`VersionMismatch`) |
 | `drop-play` | The guest quits mid-pour; the host finishes the round and the session alone |
 | `drop-give` | The guest quits during its own give turn; the turn ends at once and its tab row stays |

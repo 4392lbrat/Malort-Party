@@ -1,6 +1,7 @@
 extends "res://malort/minigames/shared/malort_minigame.gd"
 ## Shared base for Malort's bar minigames (Steady Pour, Slide the Glass): one station per player
-## behind a bar, one button, one attempt per round, ranked by how close each player gets.
+## behind a bar, one button, one attempt per round, ranked by how close each player gets. A game
+## can take several attempts a round from fewer and fewer players instead: in_play(), on_all_in().
 ## The round flow, world helpers and drinking signal come from malort_minigame.gd.
 ##
 ## During Play the peer that controls a player (all of them in local play, your own online)
@@ -60,8 +61,8 @@ func on_player_left(network_id: int) -> void:
 	var node := stations.get_node_or_null("Station%d" % network_id) if stations else null
 	if node:
 		node.queue_free()
-	if multiplayer.is_server() and playing and not round_over and _results.size() >= player_ids.size():
-		_end_round()
+	if multiplayer.is_server() and playing and not round_over and _all_in():
+		on_all_in()
 
 
 # --- Virtuals for subclasses -----------------------------------------------------------------
@@ -107,6 +108,18 @@ func result_events(_id: int, _result: Dictionary) -> Array:
 ## Host: the round's points from every result. Default: how many players you beat (Ranking).
 func score_round(results: Dictionary) -> Dictionary:
 	return Ranking.score(results)
+
+
+## Host: the players still taking attempts. Default everyone; a game that knocks players out
+## (Slide the Glass) narrows it.
+func in_play() -> Array:
+	return player_ids
+
+
+## Host, once every player in play has a result (or time is up). Default: score and end the round.
+## A game with several attempts a round starts the next one instead (and must ignore repeat calls).
+func on_all_in() -> void:
+	_end_round()
 
 
 # --- Helpers for subclasses ----------------------------------------------------------------
@@ -238,19 +251,29 @@ func _button(id: int) -> bool:
 func on_time_up() -> void:
 	_time_up_rpc.rpc()
 	await get_tree().create_timer(TIME_UP_GRACE).timeout
-	_end_round()
+	if round_over:
+		return
+	for id in in_play():  # never heard from (gone, or stuck)
+		if not _results.has(id):
+			_results[id] = {"error": INF, "bust": true, "text": "TOO SLOW"}
+			_show_result_rpc.rpc(id, _results[id])
+	on_all_in()
+
+
+func _all_in() -> bool:
+	return in_play().all(func(id): return _results.has(id))
 
 
 func _receive(id: int, raw: Dictionary, sender: int) -> void:
-	if round_over or _results.has(id) or not id in player_ids:
+	if round_over or _results.has(id) or not id in in_play():
 		return
 	if not GameManager.local_game and sender != id:
 		return  # online, players only submit for themselves
 	var result := evaluate_result(id, raw)
 	_results[id] = result
 	_show_result_rpc.rpc(id, result)
-	if _results.size() >= player_ids.size():
-		_end_round()
+	if _all_in():
+		on_all_in()
 
 
 func _end_round() -> void:

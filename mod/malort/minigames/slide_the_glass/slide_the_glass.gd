@@ -1,15 +1,21 @@
 extends "res://malort/minigames/shared/bar_minigame.gd"
 ## SLIDE THE GLASS: hold to wind up, let go to swing and slide your glass down your stretch of bar.
-## Stop closest to the far edge; over it and the glass smashes. There's no meter: the bartender pulls
-## their arm back further the longer you hold (power climbs slowly, then quickly), starts shaking near
-## full power, and if you hold at full power for STRAIN_S they let fly anyway (full power always goes
-## over). Each round the bar is wet (slides farther), dry, or sticky (shorter), and the wind-up is quicker.
+## Get it as far as you can; over the far edge and the glass smashes. There's no meter: the bartender
+## pulls their arm back further the longer you hold (power climbs slowly, then quickly), starts
+## shaking near full power, and if you hold at full power for STRAIN_S they let fly anyway (full power
+## always goes over).
 ##
-## Break a glass and the head barkeep (past the far end of the bar) raises his gun and shoots you;
-## several breakages, one after another. Cosmetic, from the result, on every peer.
+## Last one standing. A round is several slides ("throws"). After each, the head barkeep (past the
+## far end of the bar) shoots whoever slid it shortest; a smashed or never-slid glass counts as no
+## distance at all, so if anyone smashes, every smasher is shot. If that would be everyone left,
+## nobody is and they slide again (after MAX_TIES of those in a row, everyone left survives). Each
+## throw the bar is wet (slides farther), dry, or sticky (shorter), and the wind-up is quicker.
+## Points: one for each player shot before you. Drinks: shot (2, drink), last one standing (2,
+## give), a perfect slide (1, give).
 ##
 ## The controlling peer streams [power, strain] (strain: 0-1 of STRAIN_S at full power); every peer
-## poses its copy of the bartender from that, and swings when the host shows the result.
+## poses its copy of the bartender from that, and swings when the host shows the result. The host
+## judges each throw (_verdict_rpc: the barkeep's shots) and starts the next (_throw_rpc).
 
 const LANE_GAP := 1.15
 const LANE_LENGTH := 5.0
@@ -50,6 +56,19 @@ const SND_SMASH := [AUDIO + "glass_smash_1.ogg", AUDIO + "glass_smash_2.ogg", AU
 const SND_SWING := "res://minigames/junk_platform/audio/junk platform throw debris.ogg"
 const SND_RACK := "res://audio/sfx/manufacture_gun_reload.ogg"
 const KEEP_GUN_LENGTH := 0.75
+const VERDICT_DELAY := 2.4  # after the last result, for the glasses to stop
+const KEEP_SHOT_S := 1.3  # the barkeep's turn, aim and shot, per player
+const NEXT_THROW_DELAY := 1.2  # after the last shot
+const MAX_TIES := 3
+
+## Every peer: a throw was judged (shot: who the barkeep shoots; tie: everyone left tied, slide again).
+signal judged(throw: int, shot: Array, tie: bool)
+
+var throw_number := 0  # every peer: this round's slide, from 1
+var _in: Array = []  # host: still standing
+var _out_before: Dictionary = {}  # host: id -> how many were out already when they were shot
+var _judged := 0  # host: the last throw judged
+var _ties := 0  # host: throws in a row where everyone tied
 
 var _charge: Dictionary = {}  # controlling peer: id -> seconds held (absent = not started)
 var _full_s: Dictionary = {}  # controlling peer: id -> seconds held at full power
@@ -71,8 +90,8 @@ var _keep_busy: bool = false
 
 
 func _ready() -> void:
-	play_seconds = 12.0
-	results_seconds = 5.5  # time for the barkeep to get round everyone who broke a glass
+	play_seconds = 12.0  # a throw
+	results_seconds = 4.0
 	super._ready()
 
 
@@ -250,14 +269,133 @@ func build_station(index: int, id: int, presence) -> void:
 	_strain[id] = 0.0
 
 
-## slick: distance multiplier for the bar surface; charge_s: seconds of holding to reach full power.
-func make_round_params(round_number: int, _total_rounds: int) -> Dictionary:
+func make_round_params(_round_number: int, _total_rounds: int) -> Dictionary:
+	_in = player_ids.duplicate()
+	return _throw_params(1)
+
+
+## Host: a throw's params. slick: distance multiplier for the bar surface; charge_s: seconds of
+## holding to reach full power; in: who's still standing.
+func _throw_params(n: int) -> Dictionary:
 	var surface: Dictionary = SURFACES.pick_random()
-	return {"slick": surface.slick, "surface": surface.text, "charge_s": maxf(0.9, 1.6 - 0.25 * (round_number - 1))}
+	return {"throw": n, "slick": surface.slick, "surface": surface.text, "in": _in.duplicate(),
+		"charge_s": maxf(0.9, 1.6 - 0.2 * (n - 1))}
 
 
 func on_round_params() -> void:
-	set_info(params.surface)
+	throw_number = int(params.throw)
+	_show_throw_info()
+
+
+func _show_throw_info() -> void:
+	var left: int = params.get("in", player_ids).size()
+	set_info(params.surface if left == player_ids.size() else "%d LEFT  -  %s" % [left, params.surface])
+
+
+func in_play() -> Array:
+	return _in
+
+
+func on_player_left(id: int) -> void:
+	_in.erase(id)
+	super.on_player_left(id)
+
+
+## Host: everyone still standing has slid. Shoot the shortest (or have them all go again), then the
+## next throw, or the end of the round.
+func on_all_in() -> void:
+	if round_over or _judged == throw_number:
+		return
+	_judged = throw_number
+	var distance := {}
+	for id in _in:
+		var r: Dictionary = _results.get(id, {})
+		distance[id] = 0.0 if r.get("bust", true) else float(r.get("distance", 0.0))
+		if not r.get("bust", true) and float(r.get("error", INF)) < PERFECT:
+			malort_event.emit(id, 1, "perfect slide", true)
+	var shot: Array = []
+	var tie := false
+	if _in.size() >= 2:
+		var low: float = distance.values().min()
+		shot = _in.filter(func(id): return float(distance[id]) <= low + 0.0001)
+		tie = shot.size() == _in.size()
+	_ties = _ties + 1 if tie else 0
+	if tie:
+		shot = []
+	await get_tree().create_timer(VERDICT_DELAY).timeout
+	if round_over or not is_inside_tree():
+		return
+	shot = shot.filter(func(id): return id in _in)  # not anyone who left meanwhile
+	for id in shot:
+		_out_before[id] = player_ids.size() - _in.size()
+		malort_event.emit(id, 2, "shot by the barkeep", false)
+	for id in shot:
+		_in.erase(id)
+	_verdict_rpc.rpc(throw_number, shot, tie)
+	await get_tree().create_timer(KEEP_SHOT_S * shot.size() + NEXT_THROW_DELAY).timeout
+	if round_over or not is_inside_tree():
+		return
+	if _in.size() <= 1 or _ties >= MAX_TIES:
+		_finish_elimination()
+	else:
+		_throw_rpc.rpc(_throw_params(throw_number + 1))
+
+
+## Host: one left (or a run of ties): one point for each player shot before you.
+func _finish_elimination() -> void:
+	var out := player_ids.size() - _in.size()
+	var points := {}
+	for id in player_ids:
+		points[id] = out if id in _in else int(_out_before.get(id, 0))
+	if _in.size() == 1 and player_ids.size() >= 2:
+		malort_event.emit(_in[0], 2, "last one standing", true)
+	finish_round(points)
+
+
+## Every peer: the barkeep shoots the shortest, one after another (or everyone tied: again).
+@rpc("authority", "call_local", "reliable")
+func _verdict_rpc(n: int, shot: Array, tie: bool) -> void:
+	for id in shot:
+		var l: Label3D = _station_labels.get(id)
+		if l:
+			l.text += "\nSHORTEST"
+		_call_keep(id)
+	if tie:
+		set_info("ALL TIED  -  SLIDE AGAIN")
+	judged.emit(n, shot, tie)
+
+
+## Every peer: the next throw. Everyone still standing gets a fresh glass and slides again.
+@rpc("authority", "call_local", "reliable")
+func _throw_rpc(p: Dictionary) -> void:
+	params = p
+	throw_number = int(p.throw)
+	var standing: Array = p.get("in", [])
+	_results.clear()
+	for id in player_ids:
+		if not id in standing:
+			_done[id] = true
+			continue
+		_done.erase(id)
+		_charge.erase(id)
+		_full_s.erase(id)
+		_target.erase(id)
+		_winding.erase(id)
+		_carry.erase(id)
+		stop_sound(_charging.get(id))
+		_charging.erase(id)
+		_power[id] = 0.0
+		_strain[id] = 0.0
+		var glass: Node3D = _glass.get(id)
+		if is_instance_valid(glass):
+			glass.position = GLASS_REST
+			glass.rotation = Vector3.ZERO
+			glass.scale = Vector3.ONE
+		set_station_text(id, "")
+	_show_throw_info()
+	playing = true
+	_time_up = false
+	_deadline_ms = Time.get_ticks_msec() + int(play_seconds * 1000.0)
 
 
 static func charge_power(held_s: float, charge_s: float) -> float:
@@ -430,7 +568,7 @@ func on_result(id: int, result: Dictionary) -> void:
 		tween.parallel().tween_property(glass, "position:y", 0.05, 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		tween.tween_callback(sfx.bind(SND_SMASH, glass, 0.0, 1.0))
 		tween.tween_property(glass, "scale", Vector3(1.6, 0.05, 1.6), 0.08)
-		get_tree().create_timer(SWING_S + slide_s + 0.45).timeout.connect(_call_keep.bind(id))
+		react(id, BUST_REACTION, SWING_S + slide_s + 0.4)
 		return
 	tween.tween_callback(sfx.bind(SND_STOP, glass, -4.0, 1.0))
 	react(id, PERFECT_REACTION if result.error < PERFECT else OK_REACTION, SWING_S + slide_s)
@@ -453,9 +591,6 @@ func _straighten(rig: Node, seconds: float) -> void:
 		rig.nudge(bone, Vector3.ZERO, seconds)
 
 
-func result_events(_id: int, result: Dictionary) -> Array:
-	if result.bust and result.get("distance", 0.0) > 0.0:
-		return [[1, "glass fell off", false]]
-	if not result.bust and result.error < PERFECT:
-		return [[1, "perfect slide", true]]
+## Drinks come from each throw's verdict (on_all_in), not from single results.
+func result_events(_id: int, _result: Dictionary) -> Array:
 	return []
