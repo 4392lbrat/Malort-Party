@@ -42,6 +42,7 @@ func _test_last_place_and_winner() -> void:
 	var r := Rules.evaluate_minigame([1, 2, 3], [{1: 3, 2: 1, 3: 2}], {1: 3, 2: 1, 3: 2}, "normal")
 	_check(r[2].sips == 2 and "last place" in r[2].reasons, "last place drinks 2 on normal")
 	_check(r[1].gives == 2 and r[1].sips == 0, "winner gives 2 on normal")
+	_check(r[1].give_reasons == PackedStringArray(["winner"]) and r[1].reasons.is_empty(), "give reasons kept apart from drink reasons")
 	_check(not r.has(3), "middle player untouched")
 
 

@@ -50,6 +50,7 @@ var _points: Array = []  # {game, round, points}
 var _callouts: Array = []
 var _shots: Array = []
 var _drink_shots: Dictionary = {}  # kind of drinking-break screen -> already screenshotted
+var _arrow_pages: Array = []  # the page a click on the briefing's right arrow went to, from page 1 (index 0)
 var _paging := false  # screenshotting the briefing's later pages (the controls box is hidden meanwhile)
 var _play_started_ms: int = 0
 var _round_seen: Dictionary = {}
@@ -307,18 +308,30 @@ func _auto_ready() -> void:
 		_briefing_seen_ms = 0
 
 
-## The briefing's later pages (how to play, and anything after it), one screenshot each.
+## Clicks the briefing's right arrow once (it should turn one page), then screenshots the later
+## pages (how to play, and anything after it), plus the end of any page that scrolls.
 func _briefing_pages(briefing, name: String) -> void:
-	if DisplayServer.get_name() == "headless":
-		return
 	_paging = true
 	await get_tree().create_timer(1.7).timeout
+	briefing.button_page_right.pressed.emit()  # as a mouse click does
+	_arrow_pages.append(briefing.active_page_index)
+	while briefing.active_page_index > 0:
+		briefing.page_left_pressed()
+	if DisplayServer.get_name() == "headless":
+		_paging = false
+		return
 	for page in range(1, briefing.active_num_of_total_pages):
 		briefing.page_right_pressed()
 		await get_tree().create_timer(0.4).timeout
 		var path := "user://malort_shot_%s_p%d.png" % [name, page + 1]
 		get_viewport().get_texture().get_image().save_png(path)
 		_shots.append(ProjectSettings.globalize_path(path))
+		if briefing.can_scroll():
+			briefing.scroll_to(999)
+			await get_tree().create_timer(0.3).timeout
+			path = "user://malort_shot_%s_p%d_end.png" % [name, page + 1]
+			get_viewport().get_texture().get_image().save_png(path)
+			_shots.append(ProjectSettings.globalize_path(path))
 	while briefing.active_page_index > 0:
 		briefing.page_left_pressed()
 	_paging = false
@@ -670,7 +683,8 @@ func _drive_push(mg: Node, t: float) -> void:
 	var bob: Node3D = mg.players[0]
 	if t > 0.5 and not _push.has("setup"):
 		_push["setup"] = true
-		mg._respawn_left = 9999.0
+		for kind in mg._respawn_left:
+			mg._respawn_left[kind] = 9999.0
 		for item_id in mg.items.keys():
 			mg._land_rpc.rpc(item_id, Vector3.ZERO, mg.NOBODY)
 		# In the open lane in front of the bar: ALICE, then BOB, then (later) the fire, along +x.
@@ -822,6 +836,7 @@ func _finish(outcome: String) -> void:
 	var landed: Array = _drill.get("landed", [])
 	var alice_r2_truck: int = _bootleg_out.filter(func(s): return s.round == 2 and s.who == "ALICE").reduce(func(a, s): return a + s.points, 0)  # + 1 for the shove
 	var checks := {
+		"briefing_arrow_turns_one_page": not _arrow_pages.is_empty() and _arrow_pages.all(func(p): return p == 1),
 		"both_games_all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS,
 		"alice_wins_every_round": (pour_points + slide_points).all(func(p): return p.points.get(-1, 0) == 1 and p.points.get(0, 0) == 0),
 		"bob_spills": "SPILLED!" in texts,
@@ -909,6 +924,7 @@ func _finish(outcome: String) -> void:
 	}
 	if _four:  # a full lobby: only the flow
 		checks = {
+			"briefing_arrow_turns_one_page": not _arrow_pages.is_empty() and _arrow_pages.all(func(p): return p == 1),
 			"all_rounds": pour_points.size() == ROUNDS and slide_points.size() == ROUNDS and fire_points.size() == 1 \
 				and roulette_points.size() == ROUNDS and bootleg_points.size() == ROUNDS and mash_points.size() == ROUNDS,
 			"every_station_has_a_result": _results.size() == 3 * ROUNDS * PLAYERS.size(),
@@ -950,14 +966,14 @@ func _stress_shot() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	await get_tree().create_timer(1.0).timeout
-	var reasons := "spilled x2, blank round, glass off the end, last place"
+	var reasons := "spilled x2, blank round, glass off the end, last place, session loser"
 	get_parent().drinking._overlay.show_state({
 		"title": "LAST CALL",
 		"lines": [
-			{"name": "XX_PARTYMONSTER_9000_XX", "action": "FINISH YOUR DRINK", "reasons": reasons, "big": true},
-			{"name": "BOB", "action": "DRINK 5, GIVE 2", "reasons": "perfect pour, spilled", "big": false},
-			{"name": "CAROLINE", "action": "DRINK 2", "reasons": "last place", "big": false},
-			{"name": "ALICE", "action": "GIVE 4", "reasons": "perfect pour x2, winner", "big": false},
+			{"name": "XX_PARTYMONSTER_9000_XX", "drink": "FINISH YOUR DRINK", "drink_why": reasons, "give": "GIVE 2", "give_why": "knocked someone out x2"},
+			{"name": "BOB", "drink": "DRINK 5", "drink_why": "spilled, over the line, blank round", "give": "GIVE 2", "give_why": "perfect pour"},
+			{"name": "CAROLINE", "drink": "DRINK 2", "drink_why": "last place", "give": "", "give_why": ""},
+			{"name": "ALICE", "drink": "", "drink_why": "", "give": "GIVE 4", "give_why": "perfect pour x2, winner"},
 		],
 		"give": {"giver": "ALICE", "remaining": 3, "targets": ["XX_PARTYMONSTER_9000_XX", "BOB", "CAROLINE"], "index": 1,
 			"seconds": 12, "hint": "LEFT/RIGHT choose  -  READY gives a sip"},

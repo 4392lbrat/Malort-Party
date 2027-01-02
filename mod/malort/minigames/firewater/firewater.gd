@@ -54,7 +54,9 @@ const THROW_FROM_HEIGHT := 1.15
 const THROW_ARC_HEIGHT := 0.7  # extra height at the middle of the throw
 const HIT_RADIUS := 0.6
 const THROW_COOLDOWN_MS := 300
-const RESPAWN_SECONDS := 2.5
+## A missing item of each kind drops this often. Matches come faster: each one is used up in a single
+## throw, and a floor of bottles with nothing to light them stalls the round.
+const RESPAWN_SECONDS := {VODKA: 2.5, MATCHES: 1.0}
 
 const FALL_HEIGHT := 9.0  # items drop from above the top of the screen
 const FALL_S := 1.1
@@ -137,7 +139,7 @@ var status: Dictionary = {}
 var _shadow_mat: StandardMaterial3D
 
 var _next_item_id: int = 1  # host
-var _respawn_left: float = RESPAWN_SECONDS  # host
+var _respawn_left: Dictionary = RESPAWN_SECONDS.duplicate()  # host: kind -> seconds to its next drop
 var _last_throw_ms: Dictionary = {}  # host: player id -> time of their last throw
 var _next_puddle_id: int = 1  # host
 var _wet_until: Dictionary = {}  # host: player id -> ms
@@ -164,7 +166,7 @@ func _ready() -> void:
 func make_round_params(_round_number: int, _total_rounds: int) -> Dictionary:
 	var list: Array = []
 	var taken: Array = []
-	for kind in _wanted_kinds({}):
+	for kind in _starting_kinds():
 		var at := _free_spot(taken)
 		taken.append(at)
 		list.append([_next_item_id, kind, at])
@@ -196,10 +198,11 @@ func update_play(delta: float) -> void:
 		_host_pickups()
 		_host_flights()
 		_host_fire()
-		_respawn_left -= delta
-		if _respawn_left <= 0.0:
-			_respawn_left = RESPAWN_SECONDS
-			_host_respawn()
+		for kind in _respawn_left:
+			_respawn_left[kind] -= delta
+			if _respawn_left[kind] <= 0.0:
+				_respawn_left[kind] = RESPAWN_SECONDS[kind]
+				_host_respawn(kind)
 		if _sudden_death:
 			_host_sudden_death(delta)
 
@@ -297,18 +300,18 @@ func on_item_landed(kind: String, at: Vector3, hit_id: int, thrower_id: int) -> 
 
 # --- Items (host) ----------------------------------------------------------------------------
 
-## How many of each item should be lying around: plenty of vodka, fewer matches.
+## How many of each item should be lying around (or carried): plenty of vodka, a box of matches each.
 func _targets() -> Dictionary:
 	var n := player_ids.size()
-	return {VODKA: n + 2, MATCHES: maxi(2, n - 1)}
+	return {VODKA: n + 2, MATCHES: maxi(3, n)}
 
 
-## The kinds missing from the floor and hands, given the current counts.
-func _wanted_kinds(counts: Dictionary) -> Array:
+## Every item the round starts with.
+func _starting_kinds() -> Array:
 	var out: Array = []
 	var targets := _targets()
 	for kind in targets:
-		for i in maxi(0, targets[kind] - int(counts.get(kind, 0))):
+		for i in targets[kind]:
 			out.append(kind)
 	return out
 
@@ -343,18 +346,18 @@ func _free_spot(avoid: Array, avoid_players: bool = true) -> Vector3:
 	return best
 
 
-func _host_respawn() -> void:
-	var counts := {}
+## Host: drops one item of this kind if the floor and hands are short of it.
+func _host_respawn(kind: String) -> void:
+	var count := 0
 	var taken: Array = []
 	for item_id in items:
 		var item: Dictionary = items[item_id]
-		counts[item.kind] = int(counts.get(item.kind, 0)) + 1
+		if item.kind == kind:
+			count += 1
 		taken.append(item.node.position)
-	var wanted := _wanted_kinds(counts)
-	if wanted.is_empty():
+	if count >= int(_targets()[kind]):
 		return
-	wanted.shuffle()
-	_spawn_item_rpc.rpc(_next_item_id, wanted[0], _free_spot(taken, false))
+	_spawn_item_rpc.rpc(_next_item_id, kind, _free_spot(taken, false))
 	_next_item_id += 1
 
 

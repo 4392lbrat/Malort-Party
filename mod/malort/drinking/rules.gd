@@ -3,7 +3,8 @@ extends RefCounted
 ## with the plain Godot editor binary (see mod/tests/test_rules.gd).
 ##
 ## Results are Dictionary[int player_id -> Dictionary] where each entry is
-## { "sips": int, "gives": int, "finish": bool, "reasons": PackedStringArray }.
+## { "sips": int, "gives": int, "finish": bool, "reasons": PackedStringArray, "give_reasons": PackedStringArray }
+## (reasons: why they drink; give_reasons: why they give).
 ## Player ids are network ids online, device ids locally (-1 = keyboard), so any int is valid.
 
 const INTENSITIES: PackedStringArray = ["off", "light", "normal", "heavy"]
@@ -16,7 +17,7 @@ const SIPS: Dictionary = {
 
 
 static func empty_entry() -> Dictionary:
-	return {"sips": 0, "gives": 0, "finish": false, "reasons": PackedStringArray()}
+	return {"sips": 0, "gives": 0, "finish": false, "reasons": PackedStringArray(), "give_reasons": PackedStringArray()}
 
 
 ## round_scores: one Dictionary[id -> points] per round, in order. Missing ids count as 0.
@@ -93,6 +94,7 @@ static func merge(a: Dictionary, b: Dictionary) -> Dictionary:
 		dst.gives += src.gives
 		dst.finish = dst.finish or src.finish
 		dst.reasons.append_array(src.reasons)
+		dst.give_reasons.append_array(src.give_reasons)
 	return a
 
 
@@ -141,7 +143,10 @@ static func _add(result: Dictionary, id: int, sips: int, gives: int, reason: Str
 	var entry: Dictionary = result.get_or_add(id, empty_entry())
 	entry.sips += sips
 	entry.gives += gives
-	entry.reasons.append(reason)
+	if gives > 0:
+		entry.give_reasons.append(reason)
+	else:
+		entry.reasons.append(reason)
 
 
 static func _min_score(ids: Array, scores: Dictionary) -> int:
