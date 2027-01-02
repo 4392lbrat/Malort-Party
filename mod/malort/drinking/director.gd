@@ -343,26 +343,36 @@ func _crt_viewport(ctrl: Node) -> Viewport:
 	return viewport if viewport is SubViewport else null
 
 
+## One callout per player who drinks or gives, the heaviest drinkers first. Drinking and giving
+## each carry their own reasons, so the screen can put them under their own column.
 func _format_lines(results: Dictionary) -> Array:
+	var ids: Array = results.keys().filter(func(id): return results[id].finish or results[id].sips > 0 or results[id].gives > 0)
+	ids.sort_custom(func(a, b):
+		var ea: Dictionary = results[a]
+		var eb: Dictionary = results[b]
+		if ea.finish != eb.finish:
+			return ea.finish
+		if ea.sips != eb.sips:
+			return ea.sips > eb.sips
+		return ea.gives > eb.gives)
 	var lines: Array = []
-	for id in results:
+	for id in ids:
 		var e: Dictionary = results[id]
-		var parts := PackedStringArray()
-		if e.finish:
-			parts.append("FINISH YOUR DRINK")  # covers any sips too
-		elif e.sips > 0:
-			parts.append("DRINK %d" % e.sips)
-		if e.gives > 0:
-			parts.append("GIVE %d" % e.gives)
-		if parts.is_empty():
-			continue
-		var reasons := Rules.summarize_reasons(e.reasons)
+		var drink: String = "FINISH YOUR DRINK" if e.finish else ("DRINK %d" % e.sips if e.sips > 0 else "")  # finishing covers any sips
+		var give: String = "GIVE %d" % e.gives if e.gives > 0 else ""
+		var drink_why := Rules.summarize_reasons(e.reasons)
+		var give_why := Rules.summarize_reasons(e.give_reasons)
+		var all_why := _join([drink_why, give_why])
 		lines.append({
-			"name": _player_name(id), "action": ", ".join(parts), "reasons": reasons,
-			"text": "%s  %s  (%s)" % [_player_name(id), ", ".join(parts), reasons],
-			"big": e.finish,
+			"name": _player_name(id), "drink": drink, "drink_why": drink_why, "give": give, "give_why": give_why,
+			"text": "%s  %s  (%s)" % [_player_name(id), _join([drink, give]), all_why],
 		})
 	return lines
+
+
+## The non-empty parts, comma separated.
+static func _join(parts: Array) -> String:
+	return ", ".join(PackedStringArray(parts.filter(func(s): return s != "")))
 
 
 func _player_name(id: int) -> String:
